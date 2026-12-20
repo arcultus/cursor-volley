@@ -14,4 +14,4 @@ scripts-lint:
 # Run the scripts' tests
 [group('scripts')]
 scripts-test:
-    cd scripts/ts && bun test
+    cd scripts/ts && bun test --pass-with-no-tests

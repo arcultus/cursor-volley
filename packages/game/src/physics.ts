@@ -25,6 +25,7 @@ import type { DifficultyConfig } from "./constants.ts";
 import type {
   AIState,
   GameState,
+  PointerState,
   PredictionPoint,
   Side,
   SimulationCallbacks,
@@ -559,15 +560,24 @@ function updateAIStriker(
   striker.y = clamp(striker.y + striker.vy * dt, STRIKER_MIN_Y, STRIKER_MAX_Y);
 }
 
-function updatePlayerFromPointer(state: GameState, dt: number): void {
-  const { pointer, player, worldTime } = state;
-  const clampedX = clamp(pointer.rawX, PLAYER_MIN_X, PLAYER_MAX_X);
+function updateStrikerFromPointer(
+  striker: StrikerState,
+  pointer: PointerState,
+  worldTime: number,
+  minX: number,
+  maxX: number,
+  dt: number,
+): void {
+  const clampedX = clamp(pointer.rawX, minX, maxX);
   const clampedY = clamp(pointer.rawY, STRIKER_MIN_Y, STRIKER_MAX_Y);
-  pointer.clampedOutOfBounds = pointer.rawX > PLAYER_MAX_X + 8;
+  pointer.clampedOutOfBounds =
+    striker.side === "player"
+      ? pointer.rawX > maxX + 8
+      : pointer.rawX < minX - 8;
 
   const follow = 1 - Math.exp(-48 * dt);
-  const nextX = player.x + (clampedX - player.x) * follow;
-  const nextY = player.y + (clampedY - player.y) * follow;
+  const nextX = striker.x + (clampedX - striker.x) * follow;
+  const nextY = striker.y + (clampedY - striker.y) * follow;
 
   const cutoff = worldTime - 0.048;
   while (pointer.samples.length > 2) {
@@ -576,8 +586,8 @@ function updatePlayerFromPointer(state: GameState, dt: number): void {
     pointer.samples.shift();
   }
 
-  let svx = (nextX - player.x) / Math.max(dt, 0.004);
-  let svy = (nextY - player.y) / Math.max(dt, 0.004);
+  let svx = (nextX - striker.x) / Math.max(dt, 0.004);
+  let svy = (nextY - striker.y) / Math.max(dt, 0.004);
 
   if (pointer.samples.length >= 2) {
     const oldest = pointer.samples[0];
@@ -585,9 +595,9 @@ function updatePlayerFromPointer(state: GameState, dt: number): void {
     if (oldest && newest) {
       const span = newest.t - oldest.t;
       if (span > 0.008) {
-        const ox = clamp(oldest.x, PLAYER_MIN_X, PLAYER_MAX_X);
+        const ox = clamp(oldest.x, minX, maxX);
         const oy = clamp(oldest.y, STRIKER_MIN_Y, STRIKER_MAX_Y);
-        const nx = clamp(newest.x, PLAYER_MIN_X, PLAYER_MAX_X);
+        const nx = clamp(newest.x, minX, maxX);
         const ny = clamp(newest.y, STRIKER_MIN_Y, STRIKER_MAX_Y);
         svx = svx * 0.45 + ((nx - ox) / span) * 0.55;
         svy = svy * 0.45 + ((ny - oy) / span) * 0.55;
@@ -612,10 +622,10 @@ function updatePlayerFromPointer(state: GameState, dt: number): void {
     svy = (svy / mag) * maxSw;
   }
 
-  player.x = nextX;
-  player.y = nextY;
-  player.vx = svx;
-  player.vy = svy;
+  striker.x = nextX;
+  striker.y = nextY;
+  striker.vx = svx;
+  striker.vy = svy;
 }
 
 export function checkSweptStrike(
@@ -869,6 +879,7 @@ export function stepPhysics(
   state: GameState,
   dt: number,
   callbacks?: SimulationCallbacks,
+  remoteRightPointer?: PointerState,
 ): void {
   if (state.hitstopTimer > 0) {
     state.hitstopTimer -= dt;
@@ -920,8 +931,26 @@ export function stepPhysics(
     );
     updateAIStriker(state, bot, "bot", DIFFICULTIES.normal, dt, state.botAI);
   } else if (state.mode === "playing") {
-    updatePlayerFromPointer(state, dt);
-    updateAIStriker(state, bot, "bot", cfg, dt, state.botAI);
+    updateStrikerFromPointer(
+      player,
+      state.pointer,
+      state.worldTime,
+      PLAYER_MIN_X,
+      PLAYER_MAX_X,
+      dt,
+    );
+    if (remoteRightPointer) {
+      updateStrikerFromPointer(
+        bot,
+        remoteRightPointer,
+        state.worldTime,
+        BOT_MIN_X,
+        BOT_MAX_X,
+        dt,
+      );
+    } else {
+      updateAIStriker(state, bot, "bot", cfg, dt, state.botAI);
+    }
   }
 
   const pEndX = player.x;

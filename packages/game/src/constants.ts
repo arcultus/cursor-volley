@@ -13,6 +13,8 @@ export const STRIKER_R = 29;
 export const GRAVITY = 1260;
 export const MAX_BALL_SPEED = 1340;
 export const WIN_SCORE = 11;
+export const TICK_RATE = 60;
+export const FIXED_DT = 1 / TICK_RATE;
 
 export const PLAYER_MIN_X = WALL_LEFT + STRIKER_R + 4;
 export const PLAYER_MAX_X = NET_X - NET_HALF_W - STRIKER_R - 6;

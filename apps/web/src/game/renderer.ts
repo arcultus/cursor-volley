@@ -1,5 +1,6 @@
 import {
   BALL_R,
+  clamp,
   FLOOR_Y,
   NET_TOP_Y,
   NET_X,
@@ -10,9 +11,8 @@ import {
   WALL_RIGHT,
   WORLD_H,
   WORLD_W,
-} from "./constants.ts";
-import { clamp } from "./physics.ts";
-import type { GameState, StrikerState } from "./types.ts";
+} from "@cursor-volley/game";
+import type { GameState, StrikerState } from "@cursor-volley/game";
 
 export interface Viewport {
   width: number;

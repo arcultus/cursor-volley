@@ -1,0 +1,19 @@
+{
+  "name": "@cursor-volley/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bunx --bun astro dev",
+    "build": "bunx --bun astro build",
+    "start": "bun run ./dist/server/entry.mjs"
+  },
+  "dependencies": {
+    "@astrojs/solid-js": "8.0.1",
+    "@cursor-volley/game": "workspace:*",
+    "@igloczek/astro-bun-adapter": "1.5.1",
+    "@solidjs/web": "2.0.6",
+    "astro": "7.5.2",
+    "solid-js": "2.0.6"
+  }
+}
