@@ -1,0 +1,16 @@
+---
+import VolleyGame from "../components/VolleyGame.tsx";
+import BaseLayout from "../layouts/BaseLayout.astro";
+
+const serverUrl =
+  process.env["PUBLIC_SERVER_URL"] ??
+  process.env["SERVER_URL"] ??
+  "http://localhost:3001";
+---
+
+<BaseLayout
+  title="Cursor volley"
+  description="Two-dimensional volleyball where your cursor is the hand. Play a bot, or send a friend a link."
+>
+  <VolleyGame client:load initialDifficulty="normal" serverUrl={serverUrl} />
+</BaseLayout>

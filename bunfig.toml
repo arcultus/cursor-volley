@@ -3,7 +3,14 @@ exact = true
 
 [lint]
 typeAware = true
-ignorePatterns = ["dist/", "scripts/ts/", ".agents/", ".claude/"]
+ignorePatterns = [
+  "dist/",
+  "apps/web/dist/",
+  "apps/web/.astro/",
+  "scripts/ts/",
+  ".agents/",
+  ".claude/",
+]
 
 [lint.rules]
 "typescript/no-explicit-any" = "error"
@@ -12,4 +19,10 @@ ignorePatterns = ["dist/", "scripts/ts/", ".agents/", ".claude/"]
 "typescript/consistent-type-imports" = "error"
 
 [fmt]
-ignorePatterns = [".agents/", ".claude/"]
+ignorePatterns = [
+  ".agents/",
+  ".claude/",
+  "apps/web/.astro/",
+  "apps/web/dist/",
+  "dist/",
+]

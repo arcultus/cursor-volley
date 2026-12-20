@@ -1,0 +1,14 @@
+.git
+.github
+.agents
+.claude
+CLAUDE.md
+**/node_modules
+**/dist
+**/.astro
+*.log
+.DS_Store
+Thumbs.db
+scripts
+apps/web/src
+apps/cf-worker/src

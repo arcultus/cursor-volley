@@ -14,6 +14,14 @@
       "source": "kogical/skills",
       "sourceType": "github"
     },
+    "frontend-design": {
+      "commit": "c82f95bc9d46711013adb11f692bcd915f559ce0",
+      "computedHash": "83485963700bcf11d5bf78118facb301676b69d918fee2e45a95e7f1a2840f6c",
+      "installMode": "copy",
+      "skillPath": "skills/frontend-design/SKILL.md",
+      "source": "anthropics/skills",
+      "sourceType": "github"
+    },
     "kogical-structure": {
       "commit": "545761797da7b3b65b9dc19040f809ebd493d7f0",
       "computedHash": "36ffc79a756f66a5abce707d9dfa1a0efae9a191bd4ab758ae711b3318ee655c",
@@ -26,6 +34,22 @@
       "computedHash": "c578942e753eb24d1b8feaa44a2d2c6083639e0156e981ba376dd5b2e05b4ce8",
       "skillPath": "skills/kogical-typescript/SKILL.md",
       "source": "kogical/skills",
+      "sourceType": "github"
+    },
+    "modern-web-guidance": {
+      "commit": "f86bda736bdb4cf7391e097b74adb0c2c8b700d0",
+      "computedHash": "cea4e1fd92b904de76fde0c8509b57ee371872d132aedcf67ba343579371d5f9",
+      "installMode": "copy",
+      "skillPath": "skills/modern-web-guidance/SKILL.md",
+      "source": "GoogleChrome/modern-web-guidance",
+      "sourceType": "github"
+    },
+    "solid-2.0": {
+      "commit": "b58aa5cb5d840b5ba98fc125adf0dfe16afce92d",
+      "computedHash": "78419b4ce9dc2c12163c825ca532a05887cc8ddc2ca9a40cad3381828d64d0d4",
+      "installMode": "copy",
+      "skillPath": "packages/solid/skills/solid-2.0/SKILL.md",
+      "source": "solidjs/solid",
       "sourceType": "github"
     }
   },

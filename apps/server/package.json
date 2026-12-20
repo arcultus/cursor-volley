@@ -1,0 +1,14 @@
+{
+  "name": "@cursor-volley/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "module": "src/index.ts",
+  "scripts": {
+    "dev": "bun --watch src/index.ts",
+    "compile": "bun compile --outfile=../../dist/server src/index.ts"
+  },
+  "dependencies": {
+    "@cursor-volley/game": "workspace:*"
+  }
+}
