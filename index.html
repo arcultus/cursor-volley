@@ -1,0 +1,534 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"
+    />
+    <title>VOLLEY — Mouse Swing 2D</title>
+    <style>
+      :root {
+        --ink: #223038;
+        --ink-muted: #5a6d77;
+        --paper: #f6f1e7;
+        --teal: #1d7078;
+        --coral: #e05a47;
+        --glass: rgba(255, 253, 248, 0.78);
+        --glass-border: rgba(34, 48, 56, 0.12);
+        --shadow: 0 10px 30px rgba(34, 48, 56, 0.12);
+      }
+
+      * {
+        box-sizing: border-box;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #e9e1d2;
+        font-family:
+          ui-rounded,
+          "SF Pro Rounded",
+          "Segoe UI",
+          system-ui,
+          -apple-system,
+          sans-serif;
+        color: var(--ink);
+        touch-action: none;
+      }
+
+      #gameCanvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+      }
+
+      #gameCanvas.playing {
+        cursor: none;
+      }
+
+      /* Top HUD */
+      .hud {
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+        z-index: 10;
+      }
+
+      .scoreboard {
+        position: absolute;
+        top: 18px;
+        left: 50%;
+        transform: translateX(-50%);
+        display: flex;
+        align-items: center;
+        gap: 18px;
+        padding: 8px 22px;
+        background: var(--glass);
+        border: 1px solid var(--glass-border);
+        border-radius: 999px;
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
+        box-shadow: 0 6px 22px rgba(34, 48, 56, 0.08);
+        transition:
+          opacity 0.25s ease,
+          transform 0.25s ease;
+      }
+
+      .scoreboard.hidden {
+        opacity: 0;
+        transform: translateX(-50%) translateY(-10px);
+      }
+
+      .score-side {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+
+      .score-dot {
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        opacity: 0.9;
+      }
+
+      .score-dot.player {
+        background: var(--teal);
+      }
+      .score-dot.bot {
+        background: var(--coral);
+      }
+
+      .score-label {
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+        color: var(--ink-muted);
+      }
+
+      .score-num {
+        font-size: 28px;
+        font-weight: 800;
+        line-height: 1;
+        font-variant-numeric: tabular-nums;
+        min-width: 28px;
+        text-align: center;
+        transition: transform 0.18s cubic-bezier(0.2, 1.4, 0.4, 1);
+      }
+
+      .score-num.bump {
+        transform: scale(1.28);
+      }
+
+      .score-divider {
+        width: 1px;
+        height: 24px;
+        background: rgba(34, 48, 56, 0.14);
+      }
+
+      .rally-badge {
+        position: absolute;
+        top: 76px;
+        left: 50%;
+        transform: translateX(-50%) scale(0.92);
+        padding: 4px 12px;
+        border-radius: 999px;
+        background: rgba(34, 48, 56, 0.82);
+        color: #fffdf8;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+        opacity: 0;
+        transition:
+          opacity 0.2s ease,
+          transform 0.2s cubic-bezier(0.2, 1.4, 0.4, 1);
+      }
+
+      .rally-badge.visible {
+        opacity: 1;
+        transform: translateX(-50%) scale(1);
+      }
+
+      .serve-hint {
+        position: absolute;
+        bottom: 20px;
+        left: 50%;
+        transform: translateX(-50%);
+        padding: 6px 14px;
+        border-radius: 999px;
+        background: rgba(255, 253, 248, 0.72);
+        border: 1px solid rgba(34, 48, 56, 0.1);
+        color: var(--ink-muted);
+        font-size: 12px;
+        font-weight: 600;
+        letter-spacing: 0.04em;
+        opacity: 0;
+        transition: opacity 0.25s ease;
+      }
+
+      .serve-hint.visible {
+        opacity: 1;
+      }
+
+      /* Controls strip */
+      .controls {
+        position: absolute;
+        top: 18px;
+        right: 18px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        pointer-events: auto;
+      }
+
+      .pill-group {
+        display: flex;
+        background: var(--glass);
+        border: 1px solid var(--glass-border);
+        border-radius: 999px;
+        padding: 3px;
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
+        box-shadow: 0 4px 14px rgba(34, 48, 56, 0.06);
+      }
+
+      .diff-btn {
+        border: none;
+        background: transparent;
+        color: var(--ink-muted);
+        font-family: inherit;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        padding: 6px 11px;
+        border-radius: 999px;
+        cursor: pointer;
+        transition:
+          background 0.18s ease,
+          color 0.18s ease;
+      }
+
+      .diff-btn:hover {
+        color: var(--ink);
+      }
+
+      .diff-btn.active {
+        background: var(--ink);
+        color: #fffdf8;
+      }
+
+      .icon-btn {
+        width: 34px;
+        height: 34px;
+        border-radius: 50%;
+        border: 1px solid var(--glass-border);
+        background: var(--glass);
+        color: var(--ink);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
+        box-shadow: 0 4px 14px rgba(34, 48, 56, 0.06);
+        transition:
+          transform 0.15s ease,
+          background 0.15s ease;
+      }
+
+      .icon-btn:hover {
+        background: rgba(255, 253, 248, 0.96);
+        transform: translateY(-1px);
+      }
+
+      .icon-btn:active {
+        transform: scale(0.94);
+      }
+
+      .icon-btn svg {
+        width: 16px;
+        height: 16px;
+        stroke: currentColor;
+        fill: none;
+        stroke-width: 2;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+
+      /* Overlay cards (Title / Pause / Match Over) */
+      .overlay {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        z-index: 20;
+        pointer-events: auto;
+        background: rgba(246, 241, 231, 0.18);
+        backdrop-filter: blur(3px);
+        -webkit-backdrop-filter: blur(3px);
+        transition:
+          opacity 0.25s ease,
+          visibility 0.25s ease;
+      }
+
+      .overlay.hidden {
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
+      }
+
+      .card {
+        width: min(390px, 90vw);
+        padding: 34px 30px 28px;
+        background: rgba(255, 253, 248, 0.9);
+        border: 1px solid rgba(34, 48, 56, 0.1);
+        border-radius: 26px;
+        box-shadow: var(--shadow);
+        text-align: center;
+        backdrop-filter: blur(14px);
+        -webkit-backdrop-filter: blur(14px);
+      }
+
+      .eyebrow {
+        font-size: 11px;
+        font-weight: 800;
+        letter-spacing: 0.2em;
+        text-transform: uppercase;
+        color: var(--teal);
+        margin-bottom: 8px;
+      }
+
+      .title {
+        font-size: 46px;
+        font-weight: 900;
+        letter-spacing: -0.03em;
+        line-height: 1;
+        margin: 0 0 10px;
+        color: var(--ink);
+      }
+
+      .subtitle {
+        font-size: 14px;
+        line-height: 1.5;
+        color: var(--ink-muted);
+        margin: 0 0 24px;
+      }
+
+      .primary-btn {
+        border: none;
+        background: var(--ink);
+        color: #fffdf8;
+        font-family: inherit;
+        font-size: 14px;
+        font-weight: 800;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        padding: 13px 32px;
+        border-radius: 999px;
+        cursor: pointer;
+        box-shadow: 0 8px 20px rgba(34, 48, 56, 0.2);
+        transition:
+          transform 0.15s ease,
+          background 0.15s ease,
+          box-shadow 0.15s ease;
+      }
+
+      .primary-btn:hover {
+        background: var(--teal);
+        transform: translateY(-2px);
+        box-shadow: 0 12px 24px rgba(29, 112, 120, 0.26);
+      }
+
+      .primary-btn:active {
+        transform: scale(0.96);
+      }
+
+      .rule-chips {
+        display: flex;
+        justify-content: center;
+        flex-wrap: wrap;
+        gap: 7px;
+        margin-top: 20px;
+      }
+
+      .chip {
+        font-size: 11px;
+        font-weight: 700;
+        color: var(--ink-muted);
+        background: rgba(34, 48, 56, 0.06);
+        padding: 5px 10px;
+        border-radius: 999px;
+      }
+
+      .winner-score {
+        font-size: 38px;
+        font-weight: 900;
+        letter-spacing: -0.02em;
+        margin: 6px 0 20px;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .winner-score .p {
+        color: var(--teal);
+      }
+      .winner-score .b {
+        color: var(--coral);
+      }
+      .winner-score .sep {
+        color: var(--ink-muted);
+        margin: 0 10px;
+        font-weight: 600;
+      }
+
+      @media (max-width: 640px) {
+        .controls {
+          top: auto;
+          bottom: 14px;
+          right: 14px;
+        }
+        .scoreboard {
+          top: 12px;
+          padding: 6px 16px;
+          gap: 12px;
+        }
+        .score-num {
+          font-size: 22px;
+        }
+        .score-label {
+          display: none;
+        }
+        .serve-hint {
+          bottom: 62px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="gameCanvas" aria-label="2D Mouse Volleyball Game"></canvas>
+
+    <div class="hud">
+      <div id="scoreboard" class="scoreboard hidden">
+        <div class="score-side">
+          <span class="score-dot player"></span>
+          <span class="score-label">You</span>
+          <span id="playerScore" class="score-num">0</span>
+        </div>
+        <div class="score-divider"></div>
+        <div class="score-side">
+          <span id="botScore" class="score-num">0</span>
+          <span class="score-label">Bot</span>
+          <span class="score-dot bot"></span>
+        </div>
+      </div>
+
+      <div id="rallyBadge" class="rally-badge">Rally 0</div>
+      <div id="serveHint" class="serve-hint">
+        Swing your mouse through the ball to serve
+      </div>
+
+      <div class="controls">
+        <div class="pill-group" role="group" aria-label="Bot difficulty">
+          <button class="diff-btn" data-diff="easy">Easy</button>
+          <button class="diff-btn active" data-diff="normal">Normal</button>
+          <button class="diff-btn" data-diff="hard">Hard</button>
+        </div>
+        <button
+          id="muteBtn"
+          class="icon-btn"
+          title="Toggle sound (M)"
+          aria-label="Toggle sound"
+        >
+          <svg id="soundOnIcon" viewBox="0 0 24 24">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+            <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+            <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+          </svg>
+          <svg id="soundOffIcon" viewBox="0 0 24 24" style="display: none">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+            <line x1="23" y1="9" x2="17" y2="15"></line>
+            <line x1="17" y1="9" x2="23" y2="15"></line>
+          </svg>
+        </button>
+        <button
+          id="pauseBtn"
+          class="icon-btn"
+          title="Pause (P)"
+          aria-label="Pause"
+          style="display: none"
+        >
+          <svg viewBox="0 0 24 24">
+            <rect x="6" y="4" width="4" height="16" rx="1"></rect>
+            <rect x="14" y="4" width="4" height="16" rx="1"></rect>
+          </svg>
+        </button>
+        <button
+          id="resetBtn"
+          class="icon-btn"
+          title="Restart (R)"
+          aria-label="Restart"
+        >
+          <svg viewBox="0 0 24 24">
+            <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
+            <path d="M3 3v5h5"></path>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- Title Overlay -->
+    <div id="titleOverlay" class="overlay">
+      <div class="card">
+        <div class="eyebrow">Solo vs Bot</div>
+        <h1 class="title">VOLLEY</h1>
+        <p class="subtitle">
+          No people. No hit limit.<br />Hover under the ball and swing your
+          mouse to return it.
+        </p>
+        <button id="playBtn" class="primary-btn">Play</button>
+        <div class="rule-chips">
+          <span class="chip">Unlimited touches</span>
+          <span class="chip">Ground touch scores</span>
+          <span class="chip">First to 11</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Pause Overlay -->
+    <div id="pauseOverlay" class="overlay hidden">
+      <div class="card">
+        <div class="eyebrow">Paused</div>
+        <h2 class="title" style="font-size: 36px">Take a breather</h2>
+        <p class="subtitle">Move back into the court whenever you're ready.</p>
+        <button id="resumeBtn" class="primary-btn">Resume</button>
+      </div>
+    </div>
+
+    <!-- Game Over Overlay -->
+    <div id="winOverlay" class="overlay hidden">
+      <div class="card">
+        <div id="winEyebrow" class="eyebrow">Match Complete</div>
+        <h2 id="winTitle" class="title" style="font-size: 40px">You Win</h2>
+        <div class="winner-score">
+          <span id="finalPlayer" class="p">11</span>
+          <span class="sep">–</span>
+          <span id="finalBot" class="b">7</span>
+        </div>
+        <button id="rematchBtn" class="primary-btn">Play Again</button>
+      </div>
+    </div>
+
+    <script type="module" src="./src/index.ts"></script>
+  </body>
+</html>

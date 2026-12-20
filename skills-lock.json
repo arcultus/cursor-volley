@@ -1,0 +1,33 @@
+{
+  "skills": {
+    "docs-rebuild": {
+      "commit": "545761797da7b3b65b9dc19040f809ebd493d7f0",
+      "computedHash": "585c91ae34dfd3dd0edbca9a116c1311b6cc427bbadd1c23728e4fd3c7f98bc6",
+      "skillPath": "skills/docs-rebuild/SKILL.md",
+      "source": "kogical/skills",
+      "sourceType": "github"
+    },
+    "docs-upkeep": {
+      "commit": "545761797da7b3b65b9dc19040f809ebd493d7f0",
+      "computedHash": "eedad2dbfe31e34c8845bbf50fcbaa492c8ca5353f24696567db15a8d4f14756",
+      "skillPath": "skills/docs-upkeep/SKILL.md",
+      "source": "kogical/skills",
+      "sourceType": "github"
+    },
+    "kogical-structure": {
+      "commit": "545761797da7b3b65b9dc19040f809ebd493d7f0",
+      "computedHash": "36ffc79a756f66a5abce707d9dfa1a0efae9a191bd4ab758ae711b3318ee655c",
+      "skillPath": "skills/kogical-structure/SKILL.md",
+      "source": "kogical/skills",
+      "sourceType": "github"
+    },
+    "kogical-typescript": {
+      "commit": "545761797da7b3b65b9dc19040f809ebd493d7f0",
+      "computedHash": "c578942e753eb24d1b8feaa44a2d2c6083639e0156e981ba376dd5b2e05b4ce8",
+      "skillPath": "skills/kogical-typescript/SKILL.md",
+      "source": "kogical/skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
