@@ -13,6 +13,7 @@ lint: scripts-lint
     bun check -p apps/server
     bun check -p apps/cf-worker
     bun check -p apps/web
+    bun check -p e2e
 
 # Run unit tests across workspaces
 [group('ts')]
@@ -39,10 +40,20 @@ build-server:
 docker-server:
     docker build -f apps/server/Dockerfile -t cursor-volley-server:local .
 
-# Expose local server port 3001 via an ephemeral trycloudflare tunnel (WebSocket only)
+# Build the web app Docker image (Astro SSR on Bun)
 [group('server')]
-tunnel-server:
-    cloudflared tunnel --url http://127.0.0.1:3001
+docker-web:
+    docker build -f apps/web/Dockerfile -t cursor-volley-web:local .
+
+# Play with friends: run server + web app behind trycloudflare quick tunnels and print the link
+[group('server')]
+tunnel *args: build-web
+    bun scripts/ts/src/tunnel/tunnel.ts {{args}}
+
+# Open the quick tunnels, smoke-test room creation and a WebSocket through them, then stop
+[group('server')]
+tunnel-check: build-web
+    bun scripts/ts/src/tunnel/tunnel.ts --check
 
 # Build both the SSR web app and the AOT-compiled server binary
 [group('ts')]
@@ -61,3 +72,8 @@ dev-server:
 # Everything CI runs
 [group('ts')]
 ci: lint test aot-check
+
+# Build the web app, then run the browser end-to-end tests (real server + Chromium)
+[group('web')]
+e2e: build-web
+    bun test --timeout 120000 ./e2e/game.e2e.ts

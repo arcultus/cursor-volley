@@ -8,8 +8,10 @@ export interface ManagedRoom {
   readonly storage: MemoryRoomStorage;
 }
 
-const EMPTY_ROOM_TTL_MS = 2 * 60 * 1000;
+/** Rooms with nobody in them are deleted after this long. */
+export const EMPTY_ROOM_TTL_MS = 2 * 60 * 1000;
 
+/** Owns every live room and drives them all from one tick loop. */
 export class RoomManager {
   private readonly rooms = new Map<string, ManagedRoom>();
   private readonly maxRooms: number;
@@ -22,34 +24,32 @@ export class RoomManager {
     return this.rooms.size;
   }
 
-  createRoom(nowMs = Date.now()): ManagedRoom | null {
+  /** Create a room with a fresh unguessable code, or null at capacity. */
+  createRoom(nowMs: number): ManagedRoom | null {
     if (this.rooms.size >= this.maxRooms) return null;
     for (let attempt = 0; attempt < 8; attempt++) {
       const code = generateRoomCode(6);
-      if (!this.rooms.has(code)) {
-        return this.initRoom(code, nowMs);
-      }
+      if (this.rooms.has(code)) continue;
+      const broker = new BunRoomBroker();
+      const storage = new MemoryRoomStorage();
+      const engine = new RoomEngine({ code, broker, storage, nowMs });
+      storage.saveSummary(engine.getSummary(nowMs));
+      const managed: ManagedRoom = { engine, broker, storage };
+      this.rooms.set(code, managed);
+      return managed;
     }
     return null;
-  }
-
-  getOrCreateRoom(code: string, nowMs = Date.now()): ManagedRoom | null {
-    const existing = this.rooms.get(code);
-    if (existing) return existing;
-    if (this.rooms.size >= this.maxRooms) return null;
-    return this.initRoom(code, nowMs);
   }
 
   getRoom(code: string): ManagedRoom | undefined {
     return this.rooms.get(code);
   }
 
-  getSummary(code: string, nowMs = Date.now()): RoomSummary | null {
-    const room = this.rooms.get(code);
-    if (!room) return null;
-    return room.engine.getSummary(nowMs);
+  getSummary(code: string, nowMs: number): RoomSummary | null {
+    return this.rooms.get(code)?.engine.getSummary(nowMs) ?? null;
   }
 
+  /** Tick every room to `nowMs` (monotonic clock) and expire empty ones. */
   tickAll(nowMs: number): void {
     for (const [code, managed] of this.rooms) {
       managed.engine.tick(nowMs);
@@ -60,20 +60,5 @@ export class RoomManager {
         this.rooms.delete(code);
       }
     }
-  }
-
-  private initRoom(code: string, nowMs: number): ManagedRoom {
-    const broker = new BunRoomBroker();
-    const storage = new MemoryRoomStorage();
-    const engine = new RoomEngine({
-      code,
-      broker,
-      storage,
-      snapshotEveryTicks: 2,
-    });
-    storage.saveSummary(engine.getSummary(nowMs));
-    const managed: ManagedRoom = { engine, broker, storage };
-    this.rooms.set(code, managed);
-    return managed;
   }
 }

@@ -1,467 +1,619 @@
-import { DIFFICULTIES, WIN_SCORE } from "@cursor-volley/game";
+import { WIN_SCORE } from "@cursor-volley/game";
 import type { DifficultyKey, Side } from "@cursor-volley/game";
-import { createSignal, For, onSettled, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  onSettled,
+  Show,
+} from "solid-js";
 import { mountGame } from "../game/client.ts";
 import type { GameController, HudSnapshot } from "../game/client.ts";
 
-const DIFFICULTY_ORDER: readonly DifficultyKey[] = ["easy", "normal", "hard"];
+const LEVELS: readonly { key: DifficultyKey; label: string }[] = [
+  { key: "easy", label: "Easy" },
+  { key: "normal", label: "Normal" },
+  { key: "hard", label: "Hard" },
+];
+
+const NAME_KEY = "cursor-volley:name";
 
 export interface VolleyGameProps {
   initialDifficulty: DifficultyKey;
   serverUrl: string;
 }
 
-function createDefaultHud(difficulty: DifficultyKey): HudSnapshot {
+function initialHud(difficulty: DifficultyKey): HudSnapshot {
   return {
-    mode: "title",
-    phase: "serve",
-    server: "player",
-    difficulty,
-    playerScore: 0,
-    botScore: 0,
-    rallyCrossings: 0,
-    muted: false,
-    winner: null,
-    lastScorer: null,
-    scoreTick: 0,
+    screen: "title",
     online: false,
     connecting: false,
+    difficulty,
+    muted: false,
+    scores: { left: 0, right: 0 },
+    winner: null,
+    phase: "serve",
+    server: "left",
+    local: "left",
     roomCode: null,
     roomPhase: null,
-    seat: null,
-    pingMs: null,
     players: [],
     rematchVotes: [],
-    errorMessage: null,
+    pingMs: null,
+    error: null,
+    lastPoint: null,
   };
 }
 
 export default function VolleyGame(props: VolleyGameProps) {
   let canvasEl: HTMLCanvasElement | undefined;
+  let pauseDialog: HTMLDialogElement | undefined;
+  let overDialog: HTMLDialogElement | undefined;
+  let inviteDialog: HTMLDialogElement | undefined;
+  /** Set when the invite sheet closes because the player pressed Go. */
+  let inviteAccepted = false;
   let controller: GameController | null = null;
-  let bumpTimer: number | null = null;
+  let copiedTimer: number | null = null;
 
   const [hud, setHud] = createSignal<HudSnapshot>(
-    createDefaultHud(props.initialDifficulty),
+    initialHud(props.initialDifficulty),
   );
-  const [bumpSide, setBumpSide] = createSignal<Side | null>(null);
-  const [playerName, setPlayerName] = createSignal("Player");
-  const [joinCode, setJoinCode] = createSignal("");
-  const [copiedInvite, setCopiedInvite] = createSignal(false);
+  const [friendOpen, setFriendOpen] = createSignal(false);
+  const [nameDraft, setNameDraft] = createSignal("");
+  const [codeDraft, setCodeDraft] = createSignal("");
+  const [copied, setCopied] = createSignal(false);
+  /** Room code from an invite link, while its join sheet is up. */
+  const [invite, setInvite] = createSignal<string | null>(null);
 
   onSettled(() => {
     const canvas = canvasEl;
     if (!canvas) return;
-
     const params = new URLSearchParams(window.location.search);
-    const serverOverride = params.get("server")?.trim();
-    const roomInvite = params.get("room")?.trim().toUpperCase();
-    if (roomInvite) setJoinCode(roomInvite);
+    const invite = params.get("room")?.trim().toUpperCase();
+    // (Opened as a one-field sheet below: just your name and Go.)
+    const inviteCode = invite?.replace(/[^A-Z0-9]/g, "").slice(0, 12);
+    if (inviteCode) setInvite(inviteCode);
+    try {
+      setNameDraft(window.localStorage.getItem(NAME_KEY) ?? "");
+    } catch {
+      // Storage disabled: start blank.
+    }
+    // A server override is handy for tunnels during development only; in
+    // production an invite link must not be able to point you elsewhere.
+    const override = import.meta.env.DEV
+      ? params.get("server")?.trim()
+      : undefined;
 
-    let prevTick = 0;
     controller = mountGame(canvas, {
       initialDifficulty: props.initialDifficulty,
-      serverUrl: serverOverride || props.serverUrl,
-      onHudChange: (snapshot) => {
-        setHud(snapshot);
-        if (snapshot.scoreTick !== prevTick && snapshot.lastScorer) {
-          prevTick = snapshot.scoreTick;
-          setBumpSide(snapshot.lastScorer);
-          if (bumpTimer !== null) window.clearTimeout(bumpTimer);
-          bumpTimer = window.setTimeout(() => {
-            setBumpSide(null);
-            bumpTimer = null;
-          }, 220);
-        }
-      },
+      serverUrl: override || props.serverUrl,
+      onHudChange: setHud,
     });
 
     return () => {
-      if (bumpTimer !== null) window.clearTimeout(bumpTimer);
+      if (copiedTimer !== null) window.clearTimeout(copiedTimer);
       controller?.destroy();
       controller = null;
     };
   });
 
-  const leftLabel = () => {
-    if (!hud().online) return "You";
-    const found = hud().players.find((p) => p.seat === "left");
-    if (!found) return "Left";
-    return hud().seat === "left" ? `${found.name} (You)` : found.name;
+  createEffect(
+    () => invite(),
+    (code) => syncDialog(inviteDialog, code !== null),
+  );
+
+  // Native modal dialogs follow the controller's screen.
+  createEffect(
+    () => hud().screen,
+    (screen) => {
+      syncDialog(pauseDialog, screen === "paused");
+      syncDialog(overDialog, screen === "over");
+    },
+  );
+
+  const nameOf = (side: Side): string => {
+    const h = hud();
+    if (!h.online) return side === "left" ? "You" : "Bot";
+    const found = h.players.find((p) => p.seat === side);
+    if (side === h.local) return "You";
+    return found?.name ?? "Open seat";
   };
 
-  const rightLabel = () => {
-    if (!hud().online) return "Bot";
-    const found = hud().players.find((p) => p.seat === "right");
-    if (!found) return "Right";
-    return hud().seat === "right" ? `${found.name} (You)` : found.name;
+  const opponentName = () => {
+    const h = hud();
+    if (!h.online) return "The bot";
+    return h.players.find((p) => p.seat !== h.local)?.name ?? "Your opponent";
   };
 
-  const showRally = () =>
-    hud().mode === "playing" &&
-    hud().phase === "rally" &&
-    hud().rallyCrossings >= 3;
+  const iWon = () => hud().winner === hud().local;
 
-  const showServeHint = () => {
-    if (hud().mode !== "playing" || hud().phase !== "serve") return false;
-    if (!hud().online) return hud().server === "player";
-    const mySide: Side = hud().seat === "right" ? "bot" : "player";
-    return hud().server === mySide;
+  const announcement = createMemo(() => {
+    const h = hud();
+    const p = h.lastPoint;
+    if (!p) return "";
+    const who = p.scorer === h.local ? "You score" : `${opponentName()} scores`;
+    const why = p.reason === "stall" ? " The ball was held too long." : "";
+    const mine = h.scores[h.local];
+    const theirs = h.scores[h.local === "left" ? "right" : "left"];
+    return `${who}.${why} ${mine} to ${theirs}.`;
+  });
+
+  const myServe = () => {
+    const h = hud();
+    return (
+      h.screen === "playing" && h.phase === "serve" && h.server === h.local
+    );
+  };
+
+  const waitingRoom = () =>
+    hud().online && (hud().connecting || hud().roomPhase === "waiting");
+
+  const rematchNote = () => {
+    const h = hud();
+    if (!h.online) return "";
+    const mine = h.rematchVotes.includes(h.local);
+    const theirs = h.rematchVotes.some((s) => s !== h.local);
+    if (mine && !theirs) return `Waiting for ${opponentName()} to say yes.`;
+    if (theirs && !mine) return `${opponentName()} wants a rematch.`;
+    return "";
+  };
+
+  const rememberName = (): string => {
+    const name = nameDraft().trim();
+    try {
+      window.localStorage.setItem(NAME_KEY, name);
+    } catch {
+      // Not fatal.
+    }
+    return name || "Player";
+  };
+
+  const onCreateRoom = () => {
+    void controller?.createOnlineRoom(rememberName());
+  };
+
+  const onJoin = (e: SubmitEvent) => {
+    e.preventDefault();
+    const code = codeDraft().trim();
+    if (!code) {
+      onCreateRoom();
+      return;
+    }
+    void controller?.joinOnlineRoom(code, rememberName());
+  };
+
+  const onInviteGo = (e: SubmitEvent) => {
+    e.preventDefault();
+    const code = invite();
+    if (!code) return;
+    inviteAccepted = true;
+    setInvite(null);
+    // Drop ?room= so a reload or leaving the room does not ask again.
+    const url = new URL(window.location.href);
+    url.searchParams.delete("room");
+    window.history.replaceState(null, "", url);
+    void controller?.joinOnlineRoom(code, rememberName());
+  };
+
+  const onInviteClose = () => {
+    const code = invite();
+    setInvite(null);
+    if (inviteAccepted || !code) return;
+    // Dismissed: leave the code ready in the friend form instead.
+    setCodeDraft(code);
+    setFriendOpen(true);
   };
 
   const copyInvite = async () => {
     const code = hud().roomCode;
     if (!code) return;
     const url = new URL(window.location.href);
+    url.search = "";
     url.searchParams.set("room", code);
     try {
       await navigator.clipboard.writeText(url.toString());
-      setCopiedInvite(true);
-      window.setTimeout(() => setCopiedInvite(false), 1800);
+      setCopied(true);
+      if (copiedTimer !== null) window.clearTimeout(copiedTimer);
+      copiedTimer = window.setTimeout(() => setCopied(false), 2200);
     } catch {
-      // Ignore clipboard permission errors.
+      // Clipboard blocked: the code is on screen to read out instead.
     }
-  };
-
-  const winTitleText = () => {
-    if (!hud().online) {
-      return hud().winner === "player" ? "You Win!" : "Bot Wins";
-    }
-    const mySide: Side = hud().seat === "right" ? "bot" : "player";
-    return hud().winner === mySide ? "You Win!" : "Opponent Wins";
-  };
-
-  const winEyebrowText = () => {
-    if (!hud().online) {
-      return hud().winner === "player" ? "Victory" : "Defeat";
-    }
-    const mySide: Side = hud().seat === "right" ? "bot" : "player";
-    return hud().winner === mySide ? "Victory" : "Defeat";
   };
 
   return (
-    <>
-      <canvas
-        id="gameCanvas"
-        ref={(el) => {
-          canvasEl = el;
-        }}
-        class={{ playing: hud().mode === "playing" }}
-        aria-label="2D Mouse Volleyball Game"
-      />
+    <div class={["app", `screen-${hud().screen}`, { online: hud().online }]}>
+      <canvas ref={(el) => (canvasEl = el)} class="court" aria-hidden="true" />
+      <p class="visually-hidden" aria-live="polite" aria-atomic="true">
+        {announcement()}
+      </p>
 
-      <div class="hud">
-        <div
-          id="scoreboard"
-          class={{
-            scoreboard: true,
-            hidden: hud().mode === "title" && !hud().online,
-          }}
-        >
-          <div class="score-side">
-            <span class="score-dot player" />
-            <span class="score-label">{leftLabel()}</span>
-            <span
-              id="playerScore"
-              class={{ "score-num": true, bump: bumpSide() === "player" }}
-            >
-              {hud().playerScore}
-            </span>
-          </div>
-          <div class="score-divider" />
-          <div class="score-side">
-            <span
-              id="botScore"
-              class={{ "score-num": true, bump: bumpSide() === "bot" }}
-            >
-              {hud().botScore}
-            </span>
-            <span class="score-label">{rightLabel()}</span>
-            <span class="score-dot bot" />
-          </div>
-          <Show when={hud().online && hud().pingMs !== null}>
-            <span class="net-pill">{hud().pingMs}ms</span>
-          </Show>
-        </div>
+      <Show when={hud().screen === "title"}>
+        <main class="title">
+          <h1 class={{ wordmark: true, compact: waitingRoom() }}>
+            <span>Cursor</span>
+            <span class="wordmark-accent">volley</span>
+          </h1>
 
-        <div
-          id="rallyBadge"
-          class={{ "rally-badge": true, visible: showRally() }}
-        >
-          Rally {hud().rallyCrossings}
-        </div>
-        <div
-          id="serveHint"
-          class={{ "serve-hint": true, visible: showServeHint() }}
-        >
-          Swing your mouse through the ball to serve
-        </div>
-
-        <div class="controls">
-          <Show when={!hud().online}>
-            <div class="pill-group" role="group" aria-label="Bot difficulty">
-              <For each={DIFFICULTY_ORDER}>
-                {(key) => (
-                  <button
-                    type="button"
-                    class={{
-                      "diff-btn": true,
-                      active: hud().difficulty === key,
-                    }}
-                    onClick={() => controller?.setDifficulty(key)}
-                  >
-                    {DIFFICULTIES[key].label}
-                  </button>
-                )}
-              </For>
-            </div>
-          </Show>
-          <button
-            id="muteBtn"
-            type="button"
-            class="icon-btn"
-            title="Toggle sound (M)"
-            aria-label="Toggle sound"
-            onClick={() => controller?.toggleMute()}
-          >
-            <Show
-              when={!hud().muted}
-              fallback={
-                <svg viewBox="0 0 24 24">
-                  <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-                  <line x1="23" y1="9" x2="17" y2="15" />
-                  <line x1="17" y1="9" x2="23" y2="15" />
-                </svg>
-              }
-            >
-              <svg viewBox="0 0 24 24">
-                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-                <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
-                <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
-              </svg>
-            </Show>
-          </button>
           <Show
-            when={
-              !hud().online &&
-              (hud().mode === "playing" || hud().mode === "paused")
-            }
-          >
-            <button
-              id="pauseBtn"
-              type="button"
-              class="icon-btn"
-              title="Pause (P)"
-              aria-label="Pause"
-              onClick={() => controller?.togglePause()}
-            >
-              <svg viewBox="0 0 24 24">
-                <rect x="6" y="4" width="4" height="16" rx="1" />
-                <rect x="14" y="4" width="4" height="16" rx="1" />
-              </svg>
-            </button>
-          </Show>
-          <Show when={hud().online || hud().mode !== "title"}>
-            <button
-              id="resetBtn"
-              type="button"
-              class="icon-btn"
-              title={hud().online ? "Leave room" : "Restart (R)"}
-              aria-label={hud().online ? "Leave room" : "Restart"}
-              onClick={() => controller?.reset()}
-            >
-              <svg viewBox="0 0 24 24">
-                <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
-                <path d="M3 3v5h5" />
-              </svg>
-            </button>
-          </Show>
-        </div>
-      </div>
-
-      {/* Title & Lobby Overlay */}
-      <div
-        id="titleOverlay"
-        class={{ overlay: true, hidden: hud().mode !== "title" }}
-      >
-        <div class="card">
-          <Show
-            when={hud().online && hud().roomPhase === "waiting"}
+            when={waitingRoom()}
             fallback={
               <>
-                <div class="eyebrow">Solo & Multiplayer</div>
-                <h1 class="title">VOLLEY</h1>
-                <p class="subtitle">
-                  No people. No hit limit.
-                  <br />
-                  Hover under the ball and swing your mouse to return it.
+                <p class="lede">
+                  Your cursor is the hand. Swing through the ball, keep it off
+                  your floor, and get it over the net within fifteen seconds.
+                  Hold Shift or click for a power push. First to {WIN_SCORE},
+                  win by two.
                 </p>
-                <button
-                  id="playBtn"
-                  type="button"
-                  class="primary-btn"
-                  onClick={() => controller?.startMatch()}
-                >
-                  Play vs Bot
-                </button>
 
-                <div class="lobby-section">
-                  <div class="lobby-divider">
-                    <span>Play Online (1v1)</span>
-                  </div>
-                  <input
-                    type="text"
-                    class="lobby-input"
-                    maxlength={20}
-                    placeholder="Your name"
-                    value={playerName()}
-                    onInput={(e) => setPlayerName(e.currentTarget.value)}
-                  />
-                  <div class="lobby-actions">
+                <div class="menu">
+                  <div class="menu-row">
                     <button
                       type="button"
-                      class="secondary-btn"
-                      disabled={hud().connecting}
-                      onClick={() =>
-                        void controller?.createOnlineRoom(playerName())
-                      }
+                      class="menu-item"
+                      data-testid="play-bot"
+                      onClick={() => controller?.startSolo()}
                     >
-                      {hud().connecting ? "Connecting…" : "Create Room"}
+                      Play the bot
                     </button>
+                    <fieldset class="levels">
+                      <legend class="visually-hidden">Bot difficulty</legend>
+                      <For each={LEVELS}>
+                        {(level) => (
+                          <label
+                            class={{
+                              level: true,
+                              active: hud().difficulty === level.key,
+                            }}
+                          >
+                            <input
+                              type="radio"
+                              name="difficulty"
+                              value={level.key}
+                              checked={hud().difficulty === level.key}
+                              onChange={() =>
+                                controller?.setDifficulty(level.key)
+                              }
+                            />
+                            {level.label}
+                          </label>
+                        )}
+                      </For>
+                    </fieldset>
                   </div>
-                  <div class="join-row">
-                    <input
-                      type="text"
-                      class="lobby-input code-input"
-                      maxlength={12}
-                      placeholder="ROOM CODE"
-                      value={joinCode()}
-                      onInput={(e) =>
-                        setJoinCode(e.currentTarget.value.toUpperCase())
-                      }
-                    />
+
+                  <div class="menu-row">
                     <button
                       type="button"
-                      class="secondary-btn"
-                      disabled={hud().connecting || !joinCode().trim()}
-                      onClick={() =>
-                        void controller?.joinOnlineRoom(
-                          joinCode(),
-                          playerName(),
-                        )
-                      }
+                      class="menu-item"
+                      aria-expanded={friendOpen() ? "true" : "false"}
+                      aria-controls="friend-panel"
+                      data-testid="play-friend"
+                      onClick={() => setFriendOpen((open) => !open)}
                     >
-                      Join
+                      Play a friend
                     </button>
                   </div>
-                  <Show when={hud().errorMessage}>
-                    <p class="lobby-error">{hud().errorMessage}</p>
+
+                  <Show when={friendOpen()}>
+                    <form id="friend-panel" class="friend" onSubmit={onJoin}>
+                      <div class="field">
+                        <label for="player-name">Your name</label>
+                        <input
+                          id="player-name"
+                          name="name"
+                          type="text"
+                          autocomplete="nickname"
+                          autocorrect="off"
+                          spellcheck={false}
+                          enterkeyhint="go"
+                          maxlength={20}
+                          placeholder="Player"
+                          value={nameDraft()}
+                          onInput={(e) => setNameDraft(e.currentTarget.value)}
+                        />
+                      </div>
+                      <div class="field">
+                        <label for="room-code">Room code</label>
+                        <input
+                          id="room-code"
+                          name="room"
+                          type="text"
+                          autocomplete="off"
+                          autocorrect="off"
+                          autocapitalize="characters"
+                          spellcheck={false}
+                          enterkeyhint="go"
+                          maxlength={12}
+                          placeholder="Leave empty for a new room"
+                          value={codeDraft()}
+                          onInput={(e) => {
+                            const next = e.currentTarget.value
+                              .toUpperCase()
+                              .replace(/[^A-Z0-9]/g, "");
+                            e.currentTarget.value = next;
+                            setCodeDraft(next);
+                          }}
+                        />
+                      </div>
+                      <div class="friend-actions">
+                        <button
+                          type="submit"
+                          class="action"
+                          data-testid="join-room"
+                        >
+                          {codeDraft() ? "Join room" : "Open a room"}
+                        </button>
+                        <Show when={codeDraft()}>
+                          <button
+                            type="button"
+                            class="action quiet"
+                            onClick={onCreateRoom}
+                          >
+                            Open a new room instead
+                          </button>
+                        </Show>
+                      </div>
+                    </form>
                   </Show>
-                </div>
-
-                <div class="rule-chips">
-                  <span class="chip">Unlimited touches</span>
-                  <span class="chip">Ground touch scores</span>
-                  <span class="chip">First to {WIN_SCORE}</span>
                 </div>
               </>
             }
           >
-            <div class="eyebrow">Waiting for Opponent</div>
-            <h2 class="title title-win">{hud().roomCode}</h2>
-            <p class="subtitle">
-              You are playing on the <strong>{hud().seat}</strong> side. Share
-              this code or invite link with a friend to start!
-            </p>
-            <div class="lobby-actions">
-              <button
-                type="button"
-                class="primary-btn"
-                onClick={() => void copyInvite()}
+            <section class="lobby" aria-labelledby="lobby-heading">
+              <Show
+                when={hud().roomCode && !hud().connecting}
+                fallback={
+                  <p id="lobby-heading" class="lede waiting">
+                    Finding the room
+                  </p>
+                }
               >
-                {copiedInvite() ? "Copied Invite!" : "Copy Invite Link"}
-              </button>
+                <h2 id="lobby-heading" class="lobby-label">
+                  Room
+                </h2>
+                <p class="room-code" data-testid="room-code">
+                  {hud().roomCode}
+                </p>
+                <p class="lede">
+                  Send a friend the link. The match starts the moment they open
+                  it.
+                </p>
+                <div class="friend-actions">
+                  <button
+                    type="button"
+                    class="action"
+                    onClick={() => void copyInvite()}
+                  >
+                    Copy invite link
+                  </button>
+                  <span class="copied" role="status">
+                    {copied() ? "Copied" : ""}
+                  </span>
+                </div>
+                <p class="waiting">Waiting for an opponent</p>
+              </Show>
               <button
                 type="button"
-                class="secondary-btn"
+                class="action quiet"
                 onClick={() => controller?.leaveRoom()}
               >
                 Leave
               </button>
-            </div>
+            </section>
           </Show>
-        </div>
-      </div>
 
-      {/* Pause Overlay (solo only) */}
-      <div
-        id="pauseOverlay"
-        class={{
-          overlay: true,
-          hidden: hud().online || hud().mode !== "paused",
-        }}
-      >
-        <div class="card">
-          <div class="eyebrow">Paused</div>
-          <h2 class="title title-pause">Take a breather</h2>
-          <p class="subtitle">
-            Move back into the court whenever you're ready.
+          <Show when={hud().error}>
+            {(message) => (
+              <p class="error" role="alert">
+                {message()}{" "}
+                <button
+                  type="button"
+                  class="action quiet"
+                  onClick={() => controller?.clearError()}
+                >
+                  Dismiss
+                </button>
+              </p>
+            )}
+          </Show>
+
+          <p class="footnote">
+            Press M to mute and Esc to pause. Your hand can never cross the net.
           </p>
+        </main>
+      </Show>
+
+      <Show when={hud().screen !== "title"}>
+        <header class="hud">
+          <p class="matchup">
+            <span class="ink-left">{nameOf("left")}</span>
+            <span class="versus">against</span>
+            <span class="ink-right">
+              {nameOf("right")}
+              <Show when={!hud().online}>
+                <span class="level-note"> on {hud().difficulty}</span>
+              </Show>
+            </span>
+          </p>
+          <div class="hud-actions">
+            <Show when={hud().pingMs !== null}>
+              <span class="ping" title="Round trip to the server">
+                {hud().pingMs} ms
+              </span>
+            </Show>
+            <button
+              type="button"
+              class="hud-button"
+              aria-pressed={hud().muted ? "true" : "false"}
+              onClick={() => controller?.toggleMute()}
+            >
+              {hud().muted ? "Sound off" : "Sound on"}
+            </button>
+            <Show
+              when={!hud().online}
+              fallback={
+                <button
+                  type="button"
+                  class="hud-button"
+                  onClick={() => controller?.leaveRoom()}
+                >
+                  Leave
+                </button>
+              }
+            >
+              <button
+                type="button"
+                class="hud-button"
+                onClick={() => controller?.pause()}
+              >
+                Pause
+              </button>
+            </Show>
+          </div>
+        </header>
+        <p
+          class={{ hint: true, visible: myServe() }}
+          aria-hidden={myServe() ? "false" : "true"}
+        >
+          Your serve. Swing up through the ball, or click to smash it.
+        </p>
+      </Show>
+
+      <dialog
+        ref={(el) => (inviteDialog = el)}
+        class="sheet invite"
+        aria-labelledby="invite-heading"
+        data-testid="invite"
+        onClose={onInviteClose}
+      >
+        <p class="sheet-note">You're invited to room</p>
+        <h2 id="invite-heading" class="sheet-title">
+          {invite() ?? ""}
+        </h2>
+        <form class="invite-form" onSubmit={onInviteGo}>
+          <div class="field">
+            <label for="invite-name">Your name</label>
+            <input
+              id="invite-name"
+              name="name"
+              type="text"
+              autocomplete="nickname"
+              autocorrect="off"
+              spellcheck={false}
+              enterkeyhint="go"
+              maxlength={20}
+              placeholder="Player"
+              autofocus
+              value={nameDraft()}
+              onInput={(e) => setNameDraft(e.currentTarget.value)}
+            />
+          </div>
+          <button type="submit" class="go" data-testid="invite-go">
+            Go
+          </button>
+        </form>
+        <button
+          type="button"
+          class="action quiet"
+          onClick={() => inviteDialog?.close()}
+        >
+          Not now
+        </button>
+      </dialog>
+
+      <dialog
+        ref={(el) => (pauseDialog = el)}
+        class="sheet"
+        aria-labelledby="pause-heading"
+        onClose={() => controller?.resume()}
+      >
+        <h2 id="pause-heading" class="sheet-title">
+          Paused
+        </h2>
+        <p class="sheet-score">
+          <span class="ink-left">{hud().scores.left}</span>
+          <span class="dash">to</span>
+          <span class="ink-right">{hud().scores.right}</span>
+        </p>
+        <div class="sheet-actions">
           <button
-            id="resumeBtn"
             type="button"
-            class="primary-btn"
+            class="menu-item"
+            autofocus
             onClick={() => controller?.resume()}
           >
             Resume
           </button>
+          <button
+            type="button"
+            class="menu-item"
+            onClick={() => controller?.restart()}
+          >
+            Restart
+          </button>
+          <button
+            type="button"
+            class="menu-item"
+            onClick={() => controller?.quitToTitle()}
+          >
+            Back to title
+          </button>
         </div>
-      </div>
+      </dialog>
 
-      {/* Game Over Overlay */}
-      <div
-        id="winOverlay"
-        class={{ overlay: true, hidden: hud().mode !== "gameover" }}
+      <dialog
+        ref={(el) => (overDialog = el)}
+        class={{ sheet: true, won: iWon() }}
+        aria-labelledby="over-heading"
+        data-testid="game-over"
+        onCancel={(e) => e.preventDefault()}
       >
-        <div class="card">
-          <div id="winEyebrow" class="eyebrow">
-            {winEyebrowText()}
-          </div>
-          <h2 id="winTitle" class="title title-win">
-            {winTitleText()}
-          </h2>
-          <div class="winner-score">
-            <span id="finalPlayer" class="p">
-              {hud().playerScore}
-            </span>
-            <span class="sep">–</span>
-            <span id="finalBot" class="b">
-              {hud().botScore}
-            </span>
-          </div>
-          <div class="lobby-actions">
-            <button
-              id="rematchBtn"
-              type="button"
-              class="primary-btn"
-              onClick={() => controller?.startMatch()}
-            >
-              {hud().online && hud().rematchVotes.length === 1
-                ? "Rematch (1/2)"
-                : "Play Again"}
-            </button>
-            <Show when={hud().online}>
-              <button
-                type="button"
-                class="secondary-btn"
-                onClick={() => controller?.leaveRoom()}
-              >
-                Leave Room
-              </button>
-            </Show>
-          </div>
+        <h2 id="over-heading" class="sheet-title">
+          {iWon()
+            ? "You win"
+            : hud().online
+              ? `${opponentName()} wins`
+              : "The bot wins"}
+        </h2>
+        <p class="sheet-score">
+          <span class="ink-left">{hud().scores.left}</span>
+          <span class="dash">to</span>
+          <span class="ink-right">{hud().scores.right}</span>
+        </p>
+        <Show when={hud().online}>
+          <p class="sheet-note" role="status">
+            {rematchNote()}
+          </p>
+        </Show>
+        <div class="sheet-actions">
+          <button
+            type="button"
+            class="menu-item"
+            autofocus
+            disabled={hud().online && hud().rematchVotes.includes(hud().local)}
+            onClick={() => controller?.restart()}
+          >
+            {hud().online ? "Rematch" : "Play again"}
+          </button>
+          <button
+            type="button"
+            class="menu-item"
+            onClick={() => controller?.quitToTitle()}
+          >
+            {hud().online ? "Leave room" : "Back to title"}
+          </button>
         </div>
-      </div>
-    </>
+      </dialog>
+    </div>
   );
+}
+
+function syncDialog(
+  dialog: HTMLDialogElement | undefined,
+  open: boolean,
+): void {
+  if (!dialog) return;
+  if (open && !dialog.open) dialog.showModal();
+  else if (!open && dialog.open) dialog.close();
 }

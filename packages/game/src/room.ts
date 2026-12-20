@@ -1,30 +1,24 @@
-import { FIXED_DT, WORLD_W } from "./constants.ts";
-import { createInitialState, startNewMatch, stepPhysics } from "./physics.ts";
-import { sideToSeat, snapshotGameState } from "./protocol.ts";
+import { FIXED_DT } from "./constants.ts";
+import { createSimState, ofSide, startMatch, stepPhysics } from "./physics.ts";
+import { encodeSim } from "./protocol.ts";
 import type {
   ClientMessage,
-  GameEvent,
   PlayerInfo,
   RoomPhase,
-  Seat,
   ServerMessage,
 } from "./protocol.ts";
-import type { GameState, PointerState, SimulationCallbacks } from "./types.ts";
+import type { Side, SimEvent, SimState } from "./types.ts";
 
 /**
- * Abstracted event broker between RoomEngine and the host transport layer.
- * Implemented by Bun.serve WebSockets or Cloudflare Workers Durable Object
- * WebSockets.
+ * Event broker between a {@link RoomEngine} and the host transport (Bun
+ * WebSockets or Cloudflare Durable Object WebSockets).
  */
 export interface RoomBroker {
   send(peerId: string, message: ServerMessage): void;
   broadcast(message: ServerMessage): void;
 }
 
-/**
- * Persisted room summary stored by the host adapter (in-memory on Bun,
- * Durable Object storage on Cloudflare Workers).
- */
+/** Persisted room summary (in memory on Bun, DO storage on Workers). */
 export interface RoomSummary {
   readonly code: string;
   readonly phase: RoomPhase;
@@ -41,110 +35,95 @@ export interface RoomEngineOptions {
   readonly code: string;
   readonly broker: RoomBroker;
   readonly storage?: RoomStorage;
-  /** How many physics ticks between state snapshots (default 1 = 60Hz, 2 = 30Hz). */
+  /** Creation time; empty rooms expire relative to their last activity. */
+  readonly nowMs?: number;
+  /** Physics ticks between snapshots (default 1 = every tick). */
   readonly snapshotEveryTicks?: number;
 }
 
+/** Inputs a side may have queued; older ones are dropped beyond this. */
+export const MAX_INPUT_QUEUE = 8;
+/** Token bucket per connection: burst size and sustained messages/second. */
+export const RATE_BURST = 120;
+export const RATE_PER_SECOND = 80;
+/** Most ticks simulated in one host callback (after a stall we drop time). */
+const MAX_CATCH_UP_TICKS = 15;
+
+interface QueuedInput {
+  readonly seq: number;
+  readonly x: number;
+  readonly y: number;
+  readonly power: boolean;
+}
+
 interface SeatSlot {
-  peerId: string;
-  name: string;
+  readonly peerId: string;
+  readonly name: string;
   lastSeq: number;
+  ack: number;
+  queue: QueuedInput[];
+  heldX: number;
+  heldY: number;
+  heldPower: boolean;
+  tokens: number;
+  tokensAt: number;
 }
 
 export type JoinResult =
-  | { readonly ok: true; readonly seat: Seat }
+  | { readonly ok: true; readonly seat: Side }
   | { readonly ok: false; readonly code: string; readonly message: string };
+
+/**
+ * `drop`: message ignored (rate limited or not seated).
+ * `kick`: sustained flooding; the host should close the connection.
+ */
+export type MessageResult = "ok" | "drop" | "kick";
 
 const ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 export function generateRoomCode(length = 6): string {
-  let code = "";
+  // 256 is a multiple of 32, so `byte % 32` is unbiased.
   const bytes = new Uint8Array(length);
   crypto.getRandomValues(bytes);
-  for (let i = 0; i < length; i++) {
-    const byte = bytes[i] ?? 0;
+  let code = "";
+  for (const byte of bytes) {
     code += ROOM_CODE_ALPHABET.charAt(byte % ROOM_CODE_ALPHABET.length);
   }
   return code;
 }
 
 /**
- * Backend-agnostic authoritative 1v1 room controller.
- * Contains no runtime globals (no timers, no Bun/CF/DOM APIs): the host drives
- * simulation by calling `tick(nowMs)` on its own schedule.
+ * Backend-agnostic authoritative 1v1 room. Holds no timers and uses no
+ * runtime APIs: the host calls `tick(nowMs)` on its own schedule.
+ *
+ * Each side's inputs are queued and consumed exactly one per tick, and every
+ * snapshot reports the last consumed `seq` per side. That one-input-per-tick
+ * contract is what lets clients predict their own striker and replay
+ * unacknowledged inputs on top of each authoritative snapshot.
  */
 export class RoomEngine {
   readonly code: string;
   private readonly broker: RoomBroker;
   private readonly storage: RoomStorage | undefined;
   private readonly snapshotEveryTicks: number;
-  private readonly state: GameState = createInitialState();
-  private readonly rightPointer: PointerState = {
-    inside: false,
-    rawX: WORLD_W - 180,
-    rawY: 485,
-    clampedOutOfBounds: false,
-    samples: [],
-  };
-  private readonly seats: { left: SeatSlot | null; right: SeatSlot | null } = {
+  private readonly state: SimState = createSimState();
+  private readonly seats: Record<Side, SeatSlot | null> = {
     left: null,
     right: null,
   };
-  private readonly rematchVotes = new Set<Seat>();
-  private readonly callbacks: SimulationCallbacks;
-
+  private readonly rematchVotes = new Set<Side>();
+  private pendingEvents: SimEvent[] = [];
   private roomPhase: RoomPhase = "waiting";
   private lastTickMs: number | null = null;
-  private accumulator = 0;
-  private tickCount = 0;
-  private lastActivityMs = 0;
+  private accumulatorMs = 0;
+  private lastActivityMs: number;
 
   constructor(options: RoomEngineOptions) {
     this.code = options.code;
     this.broker = options.broker;
     this.storage = options.storage;
     this.snapshotEveryTicks = Math.max(1, options.snapshotEveryTicks ?? 1);
-
-    this.callbacks = {
-      onScore: (scorer, st) => {
-        this.emitEvent({
-          kind: "score",
-          scorer: sideToSeat(scorer),
-          x: st.ball.x,
-        });
-        this.persistSummary(this.lastActivityMs);
-      },
-      onMatchOver: (winner, st) => {
-        this.roomPhase = "gameover";
-        this.rematchVotes.clear();
-        this.emitEvent({
-          kind: "matchOver",
-          winner: sideToSeat(winner),
-          leftScore: st.scores.player,
-          rightScore: st.scores.bot,
-        });
-        this.broadcastRoomState();
-        this.persistSummary(this.lastActivityMs);
-      },
-      onHitSound: (intensity, isPlayer) => {
-        this.emitEvent({
-          kind: "hit",
-          seat: isPlayer ? "left" : "right",
-          intensity,
-          x: this.state.ball.x,
-          y: this.state.ball.y,
-        });
-      },
-      onNetSound: (intensity) => {
-        this.emitEvent({ kind: "net", intensity });
-      },
-      onWallSound: (intensity) => {
-        this.emitEvent({ kind: "wall", intensity });
-      },
-      onFloorSound: (intensity) => {
-        this.emitEvent({ kind: "floor", intensity });
-      },
-    };
+    this.lastActivityMs = options.nowMs ?? 0;
   }
 
   get phase(): RoomPhase {
@@ -169,77 +148,58 @@ export class RoomEngine {
       phase: this.roomPhase,
       playerCount: this.playerCount,
       updatedAt: nowMs,
-      scores: {
-        left: this.state.scores.player,
-        right: this.state.scores.bot,
-      },
+      scores: { left: this.state.scores.left, right: this.state.scores.right },
     };
   }
 
   getPlayers(): PlayerInfo[] {
     const players: PlayerInfo[] = [];
-    if (this.seats.left) {
-      players.push({
-        id: this.seats.left.peerId,
-        seat: "left",
-        name: this.seats.left.name,
-        connected: true,
-      });
-    }
-    if (this.seats.right) {
-      players.push({
-        id: this.seats.right.peerId,
-        seat: "right",
-        name: this.seats.right.name,
-        connected: true,
-      });
+    for (const seat of ["left", "right"] as const) {
+      const slot = this.seatOf(seat);
+      if (slot) players.push({ seat, name: slot.name });
     }
     return players;
   }
 
   join(peerId: string, name: string, nowMs: number): JoinResult {
     this.lastActivityMs = nowMs;
-
-    let seat: Seat | null = null;
-    if (!this.seats.left) seat = "left";
-    else if (!this.seats.right) seat = "right";
-
+    const seat: Side | null = !this.seats.left
+      ? "left"
+      : !this.seats.right
+        ? "right"
+        : null;
     if (!seat) {
-      return {
-        ok: false,
-        code: "room_full",
-        message: "Room is already full (2/2).",
-      };
+      return { ok: false, code: "room_full", message: "This room is full." };
     }
 
-    this.seats[seat] = {
+    const striker = ofSide(this.state.strikers, seat);
+    this.setSeat(seat, {
       peerId,
       name,
       lastSeq: -1,
-    };
+      ack: -1,
+      queue: [],
+      heldX: striker.x,
+      heldY: striker.y,
+      heldPower: false,
+      tokens: RATE_BURST,
+      tokensAt: nowMs,
+    });
 
-    const startingMatch = Boolean(this.seats.left && this.seats.right);
-    if (startingMatch) {
-      this.startMatch(nowMs);
-    } else {
-      this.roomPhase = "waiting";
-    }
+    const bothSeated = Boolean(this.seats.left && this.seats.right);
+    if (bothSeated) this.beginMatch(nowMs);
+    else this.roomPhase = "waiting";
 
     this.broker.send(peerId, {
       type: "welcome",
       roomCode: this.code,
       seat,
-      peerId,
       phase: this.roomPhase,
       players: this.getPlayers(),
     });
-
-    this.broadcastRoomState();
-    if (startingMatch) {
-      this.broadcastSnapshot(nowMs);
-    }
-    this.persistSummary(nowMs);
-
+    this.broadcastRoom();
+    if (bothSeated) this.broadcastSnapshot();
+    this.persist(nowMs);
     return { ok: true, seat };
   }
 
@@ -247,125 +207,197 @@ export class RoomEngine {
     this.lastActivityMs = nowMs;
     const seat = this.findSeat(peerId);
     if (!seat) return;
-
-    this.seats[seat] = null;
+    this.setSeat(seat, null);
     this.rematchVotes.delete(seat);
-
     if (this.roomPhase !== "waiting") {
       this.roomPhase = "waiting";
-      this.state.mode = "title";
       this.lastTickMs = null;
-      this.accumulator = 0;
+      this.accumulatorMs = 0;
     }
-
-    this.broadcastRoomState();
-    this.persistSummary(nowMs);
+    this.broadcastRoom();
+    this.persist(nowMs);
   }
 
-  handleMessage(peerId: string, message: ClientMessage, nowMs: number): void {
-    this.lastActivityMs = nowMs;
+  handleMessage(
+    peerId: string,
+    message: ClientMessage,
+    nowMs: number,
+  ): MessageResult {
     const seat = this.findSeat(peerId);
-    if (!seat) return;
-    const slot = this.seats[seat];
-    if (!slot) return;
+    if (!seat) return "drop";
+    const slot = this.seatOf(seat);
+    if (!slot) return "drop";
+    this.lastActivityMs = nowMs;
 
-    if (message.type === "ping") {
-      this.broker.send(peerId, {
-        type: "pong",
-        t: message.t,
-        serverTime: nowMs,
-      });
-      return;
+    // Token bucket. Running into debt means sustained flooding.
+    slot.tokens = Math.min(
+      RATE_BURST,
+      slot.tokens + ((nowMs - slot.tokensAt) / 1000) * RATE_PER_SECOND,
+    );
+    slot.tokensAt = nowMs;
+    slot.tokens -= 1;
+    if (slot.tokens < -RATE_BURST) return "kick";
+    if (slot.tokens < 0) return "drop";
+
+    switch (message.type) {
+      case "ping":
+        this.broker.send(peerId, {
+          type: "pong",
+          t: message.t,
+          serverTime: nowMs,
+        });
+        return "ok";
+      case "rematch":
+        if (this.roomPhase !== "gameover") return "drop";
+        this.rematchVotes.add(seat);
+        if (
+          this.seats.left &&
+          this.seats.right &&
+          this.rematchVotes.size === 2
+        ) {
+          this.beginMatch(nowMs);
+          this.broadcastRoom();
+          this.broadcastSnapshot();
+        } else {
+          this.broadcastRoom();
+        }
+        return "ok";
+      case "input":
+        if (message.seq <= slot.lastSeq) return "drop";
+        slot.lastSeq = message.seq;
+        slot.queue.push(message);
+        if (slot.queue.length > MAX_INPUT_QUEUE) slot.queue.shift();
+        return "ok";
     }
-
-    if (message.type === "rematch") {
-      if (this.roomPhase !== "gameover") return;
-      this.rematchVotes.add(seat);
-      if (this.seats.left && this.seats.right && this.rematchVotes.size === 2) {
-        this.startMatch(nowMs);
-        this.broadcastRoomState();
-        this.broadcastSnapshot(nowMs);
-      } else {
-        this.broadcastRoomState();
-      }
-      return;
-    }
-
-    // Input message: ignore stale sequence numbers and store pointer sample.
-    if (message.seq <= slot.lastSeq) return;
-    slot.lastSeq = message.seq;
-
-    const pointer = seat === "left" ? this.state.pointer : this.rightPointer;
-    pointer.inside = true;
-    pointer.rawX = message.x;
-    pointer.rawY = message.y;
-    pointer.samples.push({
-      x: message.x,
-      y: message.y,
-      t: this.state.worldTime,
-    });
-    if (pointer.samples.length > 16) pointer.samples.shift();
   }
 
-  /** Advance the simulation to `nowMs` using a fixed-timestep accumulator. */
+  /** Advance the simulation to `nowMs`; returns true if any tick ran. */
   tick(nowMs: number): boolean {
     if (this.roomPhase !== "playing") {
       this.lastTickMs = null;
       return false;
     }
-
     if (this.lastTickMs === null) {
       this.lastTickMs = nowMs;
       return false;
     }
-
-    const elapsedSec = Math.min(
-      Math.max((nowMs - this.lastTickMs) / 1000, 0),
-      0.1,
-    );
+    const tickMs = FIXED_DT * 1000;
+    this.accumulatorMs += Math.max(0, nowMs - this.lastTickMs);
     this.lastTickMs = nowMs;
-    this.accumulator += elapsedSec;
-
-    let stepped = false;
-    while (this.accumulator >= FIXED_DT && this.roomPhase === "playing") {
-      this.accumulator -= FIXED_DT;
-      this.state.worldTime += FIXED_DT;
-      stepPhysics(this.state, FIXED_DT, this.callbacks, this.rightPointer);
-      this.tickCount += 1;
-      stepped = true;
-
-      if (this.tickCount % this.snapshotEveryTicks === 0) {
-        this.broadcastSnapshot(nowMs);
-      }
+    if (this.accumulatorMs > tickMs * MAX_CATCH_UP_TICKS) {
+      this.accumulatorMs = tickMs * MAX_CATCH_UP_TICKS;
     }
 
+    let stepped = false;
+    // Epsilon: 1/60 s is not representable, so repeated adds would
+    // otherwise occasionally leave a full tick stranded in the accumulator.
+    while (
+      this.accumulatorMs >= tickMs - 1e-6 &&
+      this.roomPhase === "playing"
+    ) {
+      this.accumulatorMs = Math.max(0, this.accumulatorMs - tickMs);
+      this.stepOnce();
+      stepped = true;
+    }
     return stepped;
   }
 
-  private startMatch(nowMs: number): void {
-    this.roomPhase = "playing";
-    this.rematchVotes.clear();
-    this.rightPointer.samples.length = 0;
-    this.rightPointer.inside = false;
-    startNewMatch(this.state, this.callbacks);
-    this.rightPointer.rawX = this.state.bot.x;
-    this.rightPointer.rawY = this.state.bot.y;
-    this.lastTickMs = nowMs;
-    this.accumulator = 0;
-    this.persistSummary(nowMs);
+  /** Time until the next tick is due, for hosts that schedule precisely. */
+  msUntilNextTick(): number {
+    return Math.max(0, FIXED_DT * 1000 - this.accumulatorMs);
   }
 
-  private findSeat(peerId: string): Seat | null {
+  private stepOnce(): void {
+    const left = this.consumeInput("left");
+    const right = this.consumeInput("right");
+    stepPhysics(
+      this.state,
+      {
+        left: {
+          kind: "pointer",
+          x: left.heldX,
+          y: left.heldY,
+          power: left.heldPower,
+        },
+        right: {
+          kind: "pointer",
+          x: right.heldX,
+          y: right.heldY,
+          power: right.heldPower,
+        },
+      },
+      (event) => {
+        this.pendingEvents.push(event);
+      },
+    );
+
+    if (this.state.phase === "over") {
+      this.roomPhase = "gameover";
+      this.rematchVotes.clear();
+      this.broadcastSnapshot();
+      this.broadcastRoom();
+      this.persist(this.lastActivityMs);
+      return;
+    }
+    if (this.state.tick % this.snapshotEveryTicks === 0) {
+      this.broadcastSnapshot();
+    }
+  }
+
+  private consumeInput(seat: Side): {
+    heldX: number;
+    heldY: number;
+    heldPower: boolean;
+  } {
+    const slot = this.seatOf(seat);
+    if (!slot) {
+      const st = ofSide(this.state.strikers, seat);
+      return { heldX: st.x, heldY: st.y, heldPower: false };
+    }
+    const next = slot.queue.shift();
+    if (next) {
+      slot.heldX = next.x;
+      slot.heldY = next.y;
+      slot.heldPower = next.power;
+      slot.ack = next.seq;
+    }
+    // Queue empty: hold the last known cursor position for this tick.
+    return slot;
+  }
+
+  private beginMatch(nowMs: number): void {
+    this.roomPhase = "playing";
+    this.rematchVotes.clear();
+    startMatch(this.state, "left", (event) => this.pendingEvents.push(event));
+    for (const seat of ["left", "right"] as const) {
+      const slot = this.seatOf(seat);
+      if (!slot) continue;
+      slot.queue.length = 0;
+      slot.heldX = ofSide(this.state.strikers, seat).x;
+      slot.heldY = ofSide(this.state.strikers, seat).y;
+      slot.heldPower = false;
+    }
+    this.lastTickMs = nowMs;
+    this.accumulatorMs = 0;
+    this.persist(nowMs);
+  }
+
+  private seatOf(side: Side): SeatSlot | null {
+    return side === "left" ? this.seats.left : this.seats.right;
+  }
+
+  private setSeat(side: Side, slot: SeatSlot | null): void {
+    if (side === "left") this.seats.left = slot;
+    else this.seats.right = slot;
+  }
+
+  private findSeat(peerId: string): Side | null {
     if (this.seats.left?.peerId === peerId) return "left";
     if (this.seats.right?.peerId === peerId) return "right";
     return null;
   }
 
-  private emitEvent(event: GameEvent): void {
-    this.broker.broadcast({ type: "event", event });
-  }
-
-  private broadcastRoomState(): void {
+  private broadcastRoom(): void {
     this.broker.broadcast({
       type: "room",
       phase: this.roomPhase,
@@ -374,16 +406,25 @@ export class RoomEngine {
     });
   }
 
-  private broadcastSnapshot(nowMs: number): void {
+  private broadcastSnapshot(): void {
+    const events = this.pendingEvents;
+    this.pendingEvents = [];
     this.broker.broadcast({
       type: "snapshot",
-      tick: this.tickCount,
-      serverTime: nowMs,
-      state: snapshotGameState(this.state),
+      ack: {
+        left: this.seats.left?.ack ?? -1,
+        right: this.seats.right?.ack ?? -1,
+      },
+      buffered: {
+        left: this.seats.left?.queue.length ?? 0,
+        right: this.seats.right?.queue.length ?? 0,
+      },
+      state: encodeSim(this.state),
+      events,
     });
   }
 
-  private persistSummary(nowMs: number): void {
+  private persist(nowMs: number): void {
     this.storage?.saveSummary(this.getSummary(nowMs));
   }
 }

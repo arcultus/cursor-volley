@@ -13,8 +13,12 @@ export interface SocketData {
 }
 
 /**
- * In-memory RoomBroker backed by Bun WebSockets.
+ * A client that stops reading would otherwise make the server buffer
+ * snapshots forever; past this many queued bytes it is disconnected.
  */
+export const MAX_BUFFERED_BYTES = 512 * 1024;
+
+/** In-memory RoomBroker backed by Bun WebSockets. */
 export class BunRoomBroker implements RoomBroker {
   private readonly peers = new Map<string, Bun.ServerWebSocket<SocketData>>();
 
@@ -28,15 +32,20 @@ export class BunRoomBroker implements RoomBroker {
 
   send(peerId: string, message: ServerMessage): void {
     const ws = this.peers.get(peerId);
-    if (!ws) return;
-    ws.send(encodeMessage(message));
+    if (ws) this.deliver(ws, encodeMessage(message));
   }
 
   broadcast(message: ServerMessage): void {
     const payload = encodeMessage(message);
-    for (const ws of this.peers.values()) {
-      ws.send(payload);
+    for (const ws of this.peers.values()) this.deliver(ws, payload);
+  }
+
+  private deliver(ws: Bun.ServerWebSocket<SocketData>, payload: string): void {
+    if (ws.getBufferedAmount() > MAX_BUFFERED_BYTES) {
+      ws.close(1013, "slow_consumer");
+      return;
     }
+    ws.send(payload);
   }
 }
 

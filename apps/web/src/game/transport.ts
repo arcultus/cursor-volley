@@ -1,17 +1,34 @@
-import { encodeMessage, parseServerMessage } from "@cursor-volley/game";
-import type { ClientMessage, ServerMessage } from "@cursor-volley/game";
+import {
+  encodeMessage,
+  parseServerMessage,
+  sanitizeRoomCode,
+} from "@cursor-volley/game";
+import type {
+  ClientMessage,
+  RoomPhase,
+  ServerMessage,
+} from "@cursor-volley/game";
 
 export interface GameTransport {
   send(message: ClientMessage): void;
+  /** Close from our side. Does not call `onClose`. */
   close(): void;
+}
+
+export interface CloseInfo {
+  readonly code: number;
+  readonly reason: string;
 }
 
 export interface ConnectWebSocketOptions {
   readonly wsUrl: string;
   readonly timeoutMs?: number;
-  readonly onMessage: (message: ServerMessage) => void;
-  readonly onClose?: () => void;
+  /** `arrivalMs` is `performance.now()` when the frame arrived. */
+  readonly onMessage: (message: ServerMessage, arrivalMs: number) => void;
+  /** The server or network closed the socket after it opened. */
+  readonly onClose?: (info: CloseInfo) => void;
   readonly createWebSocket?: (url: string) => WebSocket;
+  readonly now?: () => number;
 }
 
 export interface ServerEndpoints {
@@ -19,42 +36,127 @@ export interface ServerEndpoints {
   readonly wsUrl: string;
 }
 
+/** Normalize a configured server address into its HTTP and WebSocket bases. */
+export function normalizeServerUrl(raw: string): {
+  httpBase: string;
+  wsBase: string;
+} {
+  let trimmed = raw.trim().replace(/\/+$/, "");
+  if (!/^[a-z]+:\/\//i.test(trimmed)) trimmed = `http://${trimmed}`;
+  const httpBase = trimmed
+    .replace(/^wss:\/\//i, "https://")
+    .replace(/^ws:\/\//i, "http://");
+  const wsBase = httpBase
+    .replace(/^https:\/\//i, "wss://")
+    .replace(/^http:\/\//i, "ws://");
+  return { httpBase, wsBase };
+}
+
 export function buildServerEndpoints(
   rawHttpOrWsUrl: string,
   roomCode: string,
   playerName: string,
 ): ServerEndpoints {
-  const trimmed = rawHttpOrWsUrl.trim().replace(/\/+$/, "");
-  const httpBase = trimmed.startsWith("wss://")
-    ? `https://${trimmed.slice("wss://".length)}`
-    : trimmed.startsWith("ws://")
-      ? `http://${trimmed.slice("ws://".length)}`
-      : trimmed;
-
-  const wsBase = httpBase.startsWith("https://")
-    ? `wss://${httpBase.slice("https://".length)}`
-    : httpBase.startsWith("http://")
-      ? `ws://${httpBase.slice("http://".length)}`
-      : `ws://${httpBase}`;
-
-  const params = new URLSearchParams({
-    room: roomCode,
-    name: playerName,
-  });
-
+  const { httpBase, wsBase } = normalizeServerUrl(rawHttpOrWsUrl);
+  const params = new URLSearchParams({ room: roomCode, name: playerName });
   return { httpBase, wsUrl: `${wsBase}/ws?${params.toString()}` };
+}
+
+export interface RoomInfo {
+  readonly code: string;
+  readonly phase: RoomPhase;
+  readonly playerCount: number;
+}
+
+function parseRoomInfo(data: unknown): RoomInfo | null {
+  if (typeof data !== "object" || data === null) return null;
+  const code =
+    "code" in data && typeof data.code === "string"
+      ? sanitizeRoomCode(data.code)
+      : null;
+  const phase = "phase" in data ? data.phase : null;
+  const count = "playerCount" in data ? data.playerCount : null;
+  if (!code) return null;
+  if (phase !== "waiting" && phase !== "playing" && phase !== "gameover")
+    return null;
+  if (
+    typeof count !== "number" ||
+    !Number.isInteger(count) ||
+    count < 0 ||
+    count > 2
+  )
+    return null;
+  return { code, phase, playerCount: count };
+}
+
+export class RoomRequestError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
+/** POST /api/rooms: ask the server for a fresh room. */
+export async function createRoom(
+  serverUrl: string,
+  fetcher: typeof fetch = fetch,
+): Promise<RoomInfo> {
+  const { httpBase } = normalizeServerUrl(serverUrl);
+  const res = await fetcher(`${httpBase}/api/rooms`, { method: "POST" });
+  if (res.status === 429)
+    throw new RoomRequestError(
+      "Too many new rooms. Try again in a minute.",
+      429,
+    );
+  if (!res.ok)
+    throw new RoomRequestError("The server could not open a room.", res.status);
+  const info = parseRoomInfo(await res.json());
+  if (!info)
+    throw new RoomRequestError(
+      "The server sent a room we could not read.",
+      502,
+    );
+  return info;
+}
+
+/** GET /api/rooms/:code, so a bad code fails with a real reason. */
+export async function lookupRoom(
+  serverUrl: string,
+  code: string,
+  fetcher: typeof fetch = fetch,
+): Promise<RoomInfo> {
+  const { httpBase } = normalizeServerUrl(serverUrl);
+  const res = await fetcher(
+    `${httpBase}/api/rooms/${encodeURIComponent(code)}`,
+  );
+  if (res.status === 404)
+    throw new RoomRequestError(`There is no room called ${code}.`, 404);
+  if (!res.ok)
+    throw new RoomRequestError("The server did not answer.", res.status);
+  const info = parseRoomInfo(await res.json());
+  if (!info)
+    throw new RoomRequestError(
+      "The server sent a room we could not read.",
+      502,
+    );
+  if (info.playerCount >= 2)
+    throw new RoomRequestError(`Room ${code} already has two players.`, 409);
+  return info;
 }
 
 /**
  * Connect to the multiplayer server via standard WebSocket.
- * Browsers automatically negotiate HTTP/1.1, HTTP/2 (RFC 8441), or HTTP/3
- * (RFC 9220) when supported by both browser and server/edge proxy.
+ * Browsers negotiate HTTP/1.1, HTTP/2 (RFC 8441) or HTTP/3 (RFC 9220)
+ * themselves when the server or edge supports it.
  */
 export function connectWebSocket(
   options: ConnectWebSocketOptions,
 ): Promise<GameTransport> {
-  const timeoutMs = options.timeoutMs ?? 5000;
+  const timeoutMs = options.timeoutMs ?? 6000;
   const createWs = options.createWebSocket ?? ((u) => new WebSocket(u));
+  const now = options.now ?? (() => performance.now());
 
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -69,17 +171,13 @@ export function connectWebSocket(
       reject(new Error("WebSocket connection timed out"));
     }, timeoutMs);
 
-    const clearTimer = (): void => {
-      clearTimeout(timer);
-    };
-
     ws.addEventListener("open", () => {
       if (settled || closed) {
         ws.close();
         return;
       }
       settled = true;
-      clearTimer();
+      clearTimeout(timer);
       resolve({
         send(message: ClientMessage) {
           if (closed || ws.readyState !== 1) return;
@@ -88,9 +186,7 @@ export function connectWebSocket(
         close() {
           if (closed) return;
           closed = true;
-          clearTimer();
-          ws.close();
-          options.onClose?.();
+          ws.close(1000, "bye");
         },
       });
     });
@@ -98,26 +194,46 @@ export function connectWebSocket(
     ws.addEventListener("message", (event: MessageEvent) => {
       if (!settled || closed || typeof event.data !== "string") return;
       const parsed = parseServerMessage(event.data);
-      if (parsed) options.onMessage(parsed);
+      if (parsed) options.onMessage(parsed, now());
     });
 
     ws.addEventListener("error", () => {
       if (settled) return;
       settled = true;
-      clearTimer();
+      clearTimeout(timer);
       reject(new Error("WebSocket failed to connect"));
     });
 
-    ws.addEventListener("close", () => {
+    ws.addEventListener("close", (event: Event) => {
       if (closed) return;
       closed = true;
-      clearTimer();
+      clearTimeout(timer);
       if (!settled) {
         settled = true;
         reject(new Error("WebSocket closed before opening"));
         return;
       }
-      options.onClose?.();
+      const info =
+        "code" in event && "reason" in event
+          ? { code: Number(event.code), reason: String(event.reason) }
+          : { code: 1006, reason: "" };
+      options.onClose?.(info);
     });
   });
+}
+
+/** Human explanation for a close code from our servers. */
+export function describeClose(info: CloseInfo): string {
+  switch (info.code) {
+    case 1003:
+      return "The server rejected a message from this tab.";
+    case 1008:
+      return "Disconnected for sending too much input.";
+    case 1012:
+      return "The room restarted. Rejoin with the same code.";
+    case 1013:
+      return "Your connection fell behind the game.";
+    default:
+      return "Lost the connection to the room.";
+  }
 }

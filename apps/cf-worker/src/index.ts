@@ -2,6 +2,7 @@ import {
   encodeMessage,
   FIXED_DT,
   generateRoomCode,
+  MAX_CLIENT_MESSAGE_BYTES,
   parseClientMessage,
   RoomEngine,
   sanitizePlayerName,
@@ -17,6 +18,8 @@ import type {
 
 export interface Env {
   readonly GAME_ROOM: DurableObjectNamespace;
+  /** Comma-separated allowed browser origins; unset = any (dev only). */
+  readonly ALLOWED_ORIGINS?: string;
 }
 
 interface SocketAttachment {
@@ -25,56 +28,70 @@ interface SocketAttachment {
 }
 
 function isSocketAttachment(value: unknown): value is SocketAttachment {
+  if (typeof value !== "object" || value === null) return false;
   return (
-    typeof value === "object" &&
-    value !== null &&
-    typeof (value as Record<string, unknown>)["peerId"] === "string" &&
-    typeof (value as Record<string, unknown>)["name"] === "string"
+    "peerId" in value &&
+    typeof value.peerId === "string" &&
+    "name" in value &&
+    typeof value.name === "string"
   );
 }
 
-function corsHeaders(): Headers {
-  const headers = new Headers();
-  headers.set("access-control-allow-origin", "*");
-  headers.set("access-control-allow-methods", "GET, POST, OPTIONS");
-  headers.set("access-control-allow-headers", "content-type");
-  return headers;
+function allowedOrigins(env: Env): string[] {
+  return (env.ALLOWED_ORIGINS ?? "")
+    .split(",")
+    .map((o) => o.trim().replace(/\/+$/, ""))
+    .filter((o) => o.length > 0 && o !== "*");
 }
 
-function jsonResponse(data: unknown, status = 200): Response {
-  const headers = corsHeaders();
-  headers.set("content-type", "application/json");
-  return new Response(JSON.stringify(data), { status, headers });
+/** Origin to echo back, or null if the request's origin is not allowed. */
+function originFor(request: Request, env: Env): string | null {
+  const list = allowedOrigins(env);
+  const origin = request.headers.get("origin");
+  if (list.length === 0) return origin ?? "*";
+  return origin && list.includes(origin) ? origin : null;
+}
+
+function jsonResponse(
+  request: Request,
+  env: Env,
+  data: unknown,
+  status = 200,
+): Response {
+  const headers = new Headers({
+    "content-type": "application/json",
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+  });
+  const origin = originFor(request, env);
+  if (origin) {
+    headers.set("access-control-allow-origin", origin);
+    headers.set("access-control-allow-methods", "GET, POST, OPTIONS");
+    headers.set("access-control-allow-headers", "content-type");
+    headers.set("vary", "origin");
+  }
+  return new Response(data === null ? null : JSON.stringify(data), {
+    status,
+    headers,
+  });
 }
 
 class DurableObjectBroker implements RoomBroker {
-  private readonly state: DurableObjectState;
-
-  constructor(state: DurableObjectState) {
-    this.state = state;
-  }
+  constructor(private readonly state: DurableObjectState) {}
 
   send(peerId: string, message: ServerMessage): void {
     const payload = encodeMessage(message);
-    for (const ws of this.state.getWebSockets(peerId)) {
-      ws.send(payload);
-    }
+    for (const ws of this.state.getWebSockets(peerId)) ws.send(payload);
   }
 
   broadcast(message: ServerMessage): void {
     const payload = encodeMessage(message);
-    for (const ws of this.state.getWebSockets()) {
-      ws.send(payload);
-    }
+    for (const ws of this.state.getWebSockets()) ws.send(payload);
   }
 }
 
 class DurableObjectRoomStorage implements RoomStorage {
-  private readonly state: DurableObjectState;
-
-  constructor(state: DurableObjectState) {
-    this.state = state;
-  }
+  constructor(private readonly state: DurableObjectState) {}
 
   saveSummary(summary: RoomSummary): void {
     void this.state.storage.put("summary", summary);
@@ -82,29 +99,34 @@ class DurableObjectRoomStorage implements RoomStorage {
 }
 
 /**
- * Cloudflare Workers Durable Object adapter for @cursor-volley/game.
- * Uses Durable Object WebSocket Hibernation and ctx.storage.
+ * One Durable Object per room code, using WebSocket Hibernation. The engine
+ * lives in memory: if the object was evicted while idle, sockets accepted by
+ * the previous instance are closed so clients reconnect into a clean room.
  */
 export class GameRoom implements DurableObject {
-  private readonly ctx: DurableObjectState;
   private readonly broker: DurableObjectBroker;
   private readonly storage: DurableObjectRoomStorage;
   private engine: RoomEngine | null = null;
   private tickTimer: ReturnType<typeof setInterval> | null = null;
 
-  constructor(ctx: DurableObjectState, _env: Env) {
-    this.ctx = ctx;
+  constructor(
+    private readonly ctx: DurableObjectState,
+    private readonly env: Env,
+  ) {
     this.broker = new DurableObjectBroker(ctx);
     this.storage = new DurableObjectRoomStorage(ctx);
   }
 
   private ensureEngine(code: string): RoomEngine {
     if (!this.engine) {
+      for (const stale of this.ctx.getWebSockets()) {
+        stale.close(1012, "room_restarted");
+      }
       this.engine = new RoomEngine({
         code,
         broker: this.broker,
         storage: this.storage,
-        snapshotEveryTicks: 2,
+        nowMs: Date.now(),
       });
     }
     return this.engine;
@@ -113,39 +135,74 @@ export class GameRoom implements DurableObject {
   private syncTickLoop(): void {
     const active = this.engine?.phase === "playing";
     if (active && this.tickTimer === null) {
-      const intervalMs = Math.max(4, Math.round(FIXED_DT * 1000));
-      this.tickTimer = setInterval(() => {
-        if (!this.engine) return;
-        this.engine.tick(Date.now());
-        if (this.engine.phase !== "playing" && this.tickTimer !== null) {
-          clearInterval(this.tickTimer);
-          this.tickTimer = null;
-        }
-      }, intervalMs);
-    } else if (!active && this.tickTimer !== null) {
-      clearInterval(this.tickTimer);
-      this.tickTimer = null;
+      this.tickTimer = setInterval(
+        () => {
+          if (!this.engine) return;
+          // One clock for the whole engine (join, input and ticks).
+          this.engine.tick(Date.now());
+          if (this.engine.phase !== "playing") this.stopTickLoop();
+        },
+        Math.max(4, Math.floor(FIXED_DT * 1000)),
+      );
+    } else if (!active) {
+      this.stopTickLoop();
     }
+  }
+
+  private stopTickLoop(): void {
+    if (this.tickTimer !== null) clearInterval(this.tickTimer);
+    this.tickTimer = null;
   }
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
 
-    if (request.method === "GET" && url.pathname.startsWith("/api/rooms/")) {
-      const summary = await this.ctx.storage.get<RoomSummary>("summary");
-      if (!summary) {
-        return jsonResponse({ error: "Room not found" }, 404);
+    if (request.method === "POST" && url.pathname === "/init") {
+      const code = sanitizeRoomCode(url.searchParams.get("room") ?? "");
+      if (!code)
+        return jsonResponse(request, this.env, { error: "Bad code" }, 400);
+      if (await this.ctx.storage.get<RoomSummary>("summary")) {
+        return jsonResponse(request, this.env, { error: "Code taken" }, 409);
       }
-      return jsonResponse(summary);
+      const summary: RoomSummary = {
+        code,
+        phase: "waiting",
+        playerCount: 0,
+        updatedAt: Date.now(),
+        scores: { left: 0, right: 0 },
+      };
+      await this.ctx.storage.put("summary", summary);
+      // Unclaimed rooms disappear after a day.
+      await this.ctx.storage.setAlarm(Date.now() + 24 * 60 * 60 * 1000);
+      return jsonResponse(request, this.env, summary, 201);
+    }
+
+    const summary = await this.ctx.storage.get<RoomSummary>("summary");
+    if (!summary) {
+      return jsonResponse(request, this.env, { error: "Room not found" }, 404);
+    }
+
+    if (request.method === "GET" && url.pathname.startsWith("/api/rooms/")) {
+      return jsonResponse(request, this.env, summary);
     }
 
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
-      return jsonResponse({ error: "Expected WebSocket upgrade" }, 426);
+      return jsonResponse(
+        request,
+        this.env,
+        { error: "Expected WebSocket upgrade" },
+        426,
+      );
     }
 
-    const roomCode = sanitizeRoomCode(url.searchParams.get("room") ?? "");
-    if (!roomCode) {
-      return jsonResponse({ error: "Invalid room code" }, 400);
+    const engine = this.ensureEngine(summary.code);
+    if (engine.playerCount >= 2) {
+      return jsonResponse(
+        request,
+        this.env,
+        { error: "This room is full." },
+        409,
+      );
     }
 
     const name = sanitizePlayerName(url.searchParams.get("name"), "Player");
@@ -153,12 +210,10 @@ export class GameRoom implements DurableObject {
     const pair = new WebSocketPair();
     const client = pair[0];
     const server = pair[1];
-
     this.ctx.acceptWebSocket(server, [peerId]);
     const attachment: SocketAttachment = { peerId, name };
     server.serializeAttachment(attachment);
 
-    const engine = this.ensureEngine(roomCode);
     const result = engine.join(peerId, name, Date.now());
     if (!result.ok) {
       server.send(
@@ -169,86 +224,108 @@ export class GameRoom implements DurableObject {
         }),
       );
       server.close(1008, result.code);
-      return new Response(null, { status: 101, webSocket: client });
     }
-
     this.syncTickLoop();
     return new Response(null, { status: 101, webSocket: client });
   }
 
   webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): void {
-    const attachment = ws.deserializeAttachment() as unknown;
-    if (!isSocketAttachment(attachment) || !this.engine) return;
-    const text =
-      typeof message === "string" ? message : new TextDecoder().decode(message);
-    const parsed = parseClientMessage(text);
-    if (!parsed) {
-      this.broker.send(attachment.peerId, {
-        type: "error",
-        code: "bad_message",
-        message: "Invalid message payload.",
-      });
+    const attachment: unknown = ws.deserializeAttachment();
+    if (!isSocketAttachment(attachment) || !this.engine) {
+      ws.close(1012, "room_restarted");
       return;
     }
-    this.engine.handleMessage(attachment.peerId, parsed, Date.now());
+    if (
+      typeof message !== "string" ||
+      message.length > MAX_CLIENT_MESSAGE_BYTES
+    ) {
+      ws.close(1009, "too_big");
+      return;
+    }
+    const parsed = parseClientMessage(message);
+    if (!parsed) {
+      ws.close(1003, "bad_message");
+      return;
+    }
+    const result = this.engine.handleMessage(
+      attachment.peerId,
+      parsed,
+      Date.now(),
+    );
+    if (result === "kick") ws.close(1008, "rate_limited");
     this.syncTickLoop();
   }
 
   webSocketClose(ws: WebSocket): void {
-    const attachment = ws.deserializeAttachment() as unknown;
+    const attachment: unknown = ws.deserializeAttachment();
     if (!isSocketAttachment(attachment) || !this.engine) return;
     this.engine.leave(attachment.peerId, Date.now());
     this.syncTickLoop();
   }
+
+  async alarm(): Promise<void> {
+    if (!this.engine || this.engine.isEmpty) {
+      await this.ctx.storage.deleteAll();
+    }
+  }
 }
 
 export default {
-  fetch(request: Request, env: Env): Promise<Response> | Response {
+  async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
 
     if (request.method === "OPTIONS") {
-      return new Response(null, { status: 204, headers: corsHeaders() });
+      return jsonResponse(request, env, null, 204);
     }
 
     if (request.method === "GET" && url.pathname === "/health") {
-      return jsonResponse({
+      return jsonResponse(request, env, {
         status: "ok",
         service: "cursor-volley-cf-worker",
         tickRate: TICK_RATE,
       });
     }
 
+    if (
+      (url.pathname === "/ws" || url.pathname === "/api/rooms") &&
+      !originFor(request, env)
+    ) {
+      return jsonResponse(request, env, { error: "Origin not allowed" }, 403);
+    }
+
     if (request.method === "POST" && url.pathname === "/api/rooms") {
-      const code = generateRoomCode(6);
-      const summary: RoomSummary = {
-        code,
-        phase: "waiting",
-        playerCount: 0,
-        updatedAt: Date.now(),
-        scores: { left: 0, right: 0 },
-      };
-      return jsonResponse(summary, 201);
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const code = generateRoomCode(6);
+        const stub = env.GAME_ROOM.get(env.GAME_ROOM.idFromName(code));
+        const res = await stub.fetch(
+          new Request(`https://room/init?room=${code}`, { method: "POST" }),
+        );
+        if (res.status === 201) {
+          return jsonResponse(request, env, await res.json(), 201);
+        }
+      }
+      return jsonResponse(
+        request,
+        env,
+        { error: "Could not allocate a room" },
+        503,
+      );
     }
 
     if (request.method === "GET" && url.pathname.startsWith("/api/rooms/")) {
       const code = sanitizeRoomCode(url.pathname.slice("/api/rooms/".length));
-      if (!code) return jsonResponse({ error: "Invalid room code" }, 400);
-      const id = env.GAME_ROOM.idFromName(code);
-      return env.GAME_ROOM.get(id).fetch(request);
+      if (!code)
+        return jsonResponse(request, env, { error: "Invalid room code" }, 400);
+      return env.GAME_ROOM.get(env.GAME_ROOM.idFromName(code)).fetch(request);
     }
 
     if (url.pathname === "/ws") {
       const code = sanitizeRoomCode(url.searchParams.get("room") ?? "");
-      if (!code) {
-        return jsonResponse(
-          { error: "Missing or invalid room query parameter" },
-          400,
-        );
-      }
-      const id = env.GAME_ROOM.idFromName(code);
-      return env.GAME_ROOM.get(id).fetch(request);
+      if (!code)
+        return jsonResponse(request, env, { error: "Invalid room code" }, 400);
+      return env.GAME_ROOM.get(env.GAME_ROOM.idFromName(code)).fetch(request);
     }
 
-    return jsonResponse({ error: "Not found" }, 404);
+    return jsonResponse(request, env, { error: "Not found" }, 404);
   },
 };

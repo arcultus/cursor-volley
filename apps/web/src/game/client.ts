@@ -1,68 +1,82 @@
 import {
-  applyNetSnapshot,
-  BALL_R,
-  clamp,
-  createInitialState,
-  FLOOR_Y,
+  capturePose,
+  createSimState,
+  DEMO_PLAYER_CONFIG,
+  DIFFICULTIES,
+  emptyPose,
+  FIXED_DT,
+  possessionSecondsLeft,
+  PredictionClient,
   sanitizePlayerName,
   sanitizeRoomCode,
-  seatToSide,
-  startDemoRally,
-  startNewMatch,
-  stepAmbientEffects,
+  startMatch,
   stepPhysics,
-  WALL_LEFT,
-  WALL_RIGHT,
-  WORLD_H,
-  WORLD_W,
+  WIN_SCORE,
 } from "@cursor-volley/game";
 import type {
   DifficultyKey,
-  GameEvent,
-  GameMode,
-  GameState,
   Phase,
   PlayerInfo,
+  Pose,
   RoomPhase,
-  Seat,
   ServerMessage,
   Side,
-  SimulationCallbacks,
+  SimEvent,
+  SimState,
+  StepInput,
 } from "@cursor-volley/game";
-import { renderGame } from "./renderer.ts";
+import { Effects } from "./effects.ts";
+import { Referee } from "./referee.ts";
+import { fitViewport, Renderer } from "./renderer.ts";
 import type { Viewport } from "./renderer.ts";
 import { createSoundEngine } from "./sound.ts";
-import { buildServerEndpoints, connectWebSocket } from "./transport.ts";
+import {
+  buildServerEndpoints,
+  connectWebSocket,
+  createRoom,
+  describeClose,
+  lookupRoom,
+  RoomRequestError,
+} from "./transport.ts";
 import type { GameTransport } from "./transport.ts";
 
+/** What the UI is showing on top of the canvas. */
+export type Screen = "title" | "playing" | "paused" | "over";
+
+export interface PointInfo {
+  readonly scorer: Side;
+  readonly reason: "floor" | "stall";
+  /** Increments per point so the UI can react to repeats. */
+  readonly seq: number;
+}
+
 export interface HudSnapshot {
-  mode: GameMode;
-  phase: Phase;
-  server: Side;
-  difficulty: DifficultyKey;
-  playerScore: number;
-  botScore: number;
-  rallyCrossings: number;
-  muted: boolean;
-  winner: Side | null;
-  lastScorer: Side | null;
-  scoreTick: number;
-  online: boolean;
-  connecting: boolean;
-  roomCode: string | null;
-  roomPhase: RoomPhase | null;
-  seat: Seat | null;
-  pingMs: number | null;
-  players: readonly PlayerInfo[];
-  rematchVotes: readonly Seat[];
-  errorMessage: string | null;
+  readonly screen: Screen;
+  readonly online: boolean;
+  readonly connecting: boolean;
+  readonly difficulty: DifficultyKey;
+  readonly muted: boolean;
+  readonly scores: Readonly<Record<Side, number>>;
+  readonly winner: Side | null;
+  readonly phase: Phase;
+  readonly server: Side;
+  /** The side the human at this keyboard plays. */
+  readonly local: Side;
+  readonly roomCode: string | null;
+  readonly roomPhase: RoomPhase | null;
+  readonly players: readonly PlayerInfo[];
+  readonly rematchVotes: readonly Side[];
+  readonly pingMs: number | null;
+  readonly error: string | null;
+  readonly lastPoint: PointInfo | null;
 }
 
 export interface GameController {
-  startMatch(): void;
-  togglePause(): void;
+  startSolo(): void;
+  pause(): void;
   resume(): void;
-  reset(): void;
+  restart(): void;
+  quitToTitle(): void;
   toggleMute(): void;
   setDifficulty(difficulty: DifficultyKey): void;
   createOnlineRoom(playerName: string): Promise<void>;
@@ -74,472 +88,507 @@ export interface GameController {
 }
 
 export interface GameControllerOptions {
-  initialDifficulty: DifficultyKey;
-  serverUrl: string;
-  onHudChange: (snapshot: HudSnapshot) => void;
+  readonly initialDifficulty: DifficultyKey;
+  readonly serverUrl: string;
+  readonly onHudChange: (snapshot: HudSnapshot) => void;
 }
 
-function spawnRemoteHitEffects(
-  state: GameState,
-  x: number,
-  y: number,
-  seat: Seat,
-  intensity: number,
-): void {
-  const color = seat === "left" ? "#1d7078" : "#e05a47";
-  state.hitRings.push({
-    x,
-    y,
-    r: 16,
-    maxR: 48 + intensity * 52,
-    color,
-    alpha: 0.9,
-  });
-  const count = Math.floor(5 + intensity * 9);
-  for (let i = 0; i < count; i++) {
-    const a = Math.random() * Math.PI * 2;
-    const spd = 120 + Math.random() * (240 + intensity * 260);
-    const life = 0.25 + Math.random() * 0.25;
-    state.particles.push({
-      x,
-      y,
-      vx: Math.cos(a) * spd,
-      vy: Math.sin(a) * spd,
-      size: 2.2 + Math.random() * 3,
-      color: intensity > 0.65 ? "#f4b942" : color,
-      life,
-      maxLife: life,
-      gravityScale: 0.35,
-    });
+type Mode = "title" | "solo" | "online";
+
+const MUTE_KEY = "cursor-volley:muted";
+const MAX_STEPS_PER_FRAME = 8;
+
+function readStoredMute(): boolean {
+  try {
+    return window.localStorage.getItem(MUTE_KEY) === "1";
+  } catch {
+    return false;
   }
-  if (intensity > 0.62) {
-    state.shakeMag = Math.max(state.shakeMag, 3.5 + intensity * 5.5);
-    state.shakeTime = Math.max(state.shakeTime, 0.13);
+}
+
+function storeMute(muted: boolean): void {
+  try {
+    window.localStorage.setItem(MUTE_KEY, muted ? "1" : "0");
+  } catch {
+    // Storage can be disabled; muting still works for this visit.
   }
+}
+
+function lerpPose(a: Pose, b: Pose, t: number, out: Pose): Pose {
+  out.ballX = a.ballX + (b.ballX - a.ballX) * t;
+  out.ballY = a.ballY + (b.ballY - a.ballY) * t;
+  out.ballAngle = a.ballAngle + (b.ballAngle - a.ballAngle) * t;
+  out.leftX = a.leftX + (b.leftX - a.leftX) * t;
+  out.leftY = a.leftY + (b.leftY - a.leftY) * t;
+  out.rightX = a.rightX + (b.rightX - a.rightX) * t;
+  out.rightY = a.rightY + (b.rightY - a.rightY) * t;
+  return out;
+}
+
+function createDemo(): SimState {
+  const demo = createSimState({ winScore: 0 });
+  startMatch(demo, "left");
+  return demo;
 }
 
 export function mountGame(
   canvas: HTMLCanvasElement,
   options: GameControllerOptions,
 ): GameController {
-  const ctx = canvas.getContext("2d");
+  const ctx = canvas.getContext("2d", { alpha: false });
   if (!ctx) throw new Error("Canvas 2D context unavailable");
-  const context = ctx;
 
-  const state: GameState = createInitialState();
-  state.difficultyKey = options.initialDifficulty;
+  const renderer = new Renderer(ctx);
+  const effects = new Effects();
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  effects.reducedMotion = reducedMotion.matches;
 
-  let winner: Side | null = null;
-  let lastScorer: Side | null = null;
-  let scoreTick = 0;
-  let rafId = 0;
+  let mode: Mode = "title";
+  let screen: Screen = "title";
+  let difficulty: DifficultyKey = options.initialDifficulty;
   let destroyed = false;
+  let rafId = 0;
 
-  // Multiplayer session state (kept outside Solid signals for zero per-frame overhead).
+  let demo = createDemo();
+  let solo: SimState | null = null;
+
+  // Online session (kept outside Solid; the UI only sees HUD snapshots).
   let transport: GameTransport | null = null;
-  let online = false;
+  let prediction: PredictionClient | null = null;
   let connecting = false;
   let roomCode: string | null = null;
   let roomPhase: RoomPhase | null = null;
-  let seat: Seat | null = null;
-  let pingMs: number | null = null;
+  let seat: Side = "left";
   let players: readonly PlayerInfo[] = [];
-  let rematchVotes: readonly Seat[] = [];
-  let errorMessage: string | null = null;
-  let inputSeq = 0;
-  let lastInputSentMs = 0;
+  let rematchVotes: readonly Side[] = [];
+  let pingMs: number | null = null;
   let pingTimer: number | null = null;
-  let intentionalLeave = false;
+  let connectAttempt = 0;
 
-  const sound = createSoundEngine(() => {
+  let error: string | null = null;
+  let winner: Side | null = null;
+  let lastPoint: PointInfo | null = null;
+  let pointSeq = 0;
+
+  const sound = createSoundEngine((muted) => {
+    storeMute(muted);
     emitHud();
+  }, readStoredMute());
+
+  /** Sounds and whistles only for real matches, never the title demo. */
+  const live = (): boolean =>
+    mode === "solo" ||
+    (mode === "online" &&
+      (roomPhase === "playing" || roomPhase === "gameover"));
+
+  const referee = new Referee((kind) => {
+    if (live()) sound.whistle(kind);
   });
 
+  const pointer = { x: 0, y: 0, inside: false };
+  /** Power push: Shift, or the left mouse button held on the court. */
+  const power = { key: false, button: false };
+  const powerDown = (): boolean => power.key || power.button;
+  /** Whole seconds left on the possession clock, for the last-3 ticks. */
+  let lastClockSecond = -1;
+  const prevPose = emptyPose();
+  const curPose = emptyPose();
+  const drawPose = emptyPose();
+  let accumulator = 0;
+  let lastFrame = performance.now();
+  let clock = 0;
+  let lastHudPhase: Phase | null = null;
+  let lastHudServer: Side | null = null;
+
+  let view: Viewport = fitViewport(window.innerWidth, window.innerHeight, 1);
+
+  // ---------------------------------------------------------------------------
+  // HUD
+
+  function activeSim(): SimState {
+    if (mode === "solo" && solo) return solo;
+    if (mode === "online" && prediction?.current && roomPhase !== "waiting")
+      return prediction.current;
+    return demo;
+  }
+
   function emitHud(): void {
+    const sim = activeSim();
+    lastHudPhase = sim.phase;
+    lastHudServer = sim.server;
     options.onHudChange({
-      mode: state.mode,
-      phase: state.phase,
-      server: state.server,
-      difficulty: state.difficultyKey,
-      playerScore: state.scores.player,
-      botScore: state.scores.bot,
-      rallyCrossings: state.rallyCrossings,
-      muted: sound.isMuted(),
-      winner,
-      lastScorer,
-      scoreTick,
-      online,
+      screen,
+      online: mode === "online",
       connecting,
+      difficulty,
+      muted: sound.isMuted(),
+      scores: { left: sim.scores.left, right: sim.scores.right },
+      winner,
+      phase: sim.phase,
+      server: sim.server,
+      local: mode === "online" ? seat : "left",
       roomCode,
       roomPhase,
-      seat,
-      pingMs,
       players,
       rematchVotes,
-      errorMessage,
+      pingMs,
+      error,
+      lastPoint,
     });
   }
 
-  const view: Viewport = {
-    width: window.innerWidth,
-    height: window.innerHeight,
-    dpr: Math.min(window.devicePixelRatio || 1, 2),
-    scale: 1,
-    offsetX: 0,
-    offsetY: 0,
-  };
-
-  function resize(): void {
-    view.width = window.innerWidth;
-    view.height = window.innerHeight;
-    view.dpr = Math.min(window.devicePixelRatio || 1, 2);
-    canvas.width = Math.round(view.width * view.dpr);
-    canvas.height = Math.round(view.height * view.dpr);
-
-    const scaleX = view.width / WORLD_W;
-    const scaleY = view.height / WORLD_H;
-    view.scale = Math.min(scaleX, scaleY);
-    view.offsetX = (view.width - WORLD_W * view.scale) * 0.5;
-    view.offsetY = (view.height - WORLD_H * view.scale) * 0.5;
-  }
-
-  function clientToWorld(cx: number, cy: number): { x: number; y: number } {
-    return {
-      x: (cx - view.offsetX) / view.scale,
-      y: (cy - view.offsetY) / view.scale,
-    };
-  }
-
-  function setMode(newMode: GameMode): void {
-    state.mode = newMode;
+  function setScreen(next: Screen): void {
+    screen = next;
     emitHud();
   }
 
-  function handleRemoteEvent(event: GameEvent): void {
-    if (event.kind === "hit") {
-      sound.hit(event.intensity, event.seat === seat);
-      spawnRemoteHitEffects(
-        state,
-        event.x,
-        event.y,
-        event.seat,
-        event.intensity,
-      );
-      return;
-    }
-    if (event.kind === "net") {
-      sound.net(event.intensity);
-      return;
-    }
-    if (event.kind === "wall") {
-      sound.wall(event.intensity);
-      return;
-    }
-    if (event.kind === "floor") {
-      sound.floorBounce(event.intensity);
-      return;
-    }
-    if (event.kind === "score") {
-      const scorerSide = seatToSide(event.scorer);
-      lastScorer = scorerSide;
-      scoreTick += 1;
-      sound.point(event.scorer === seat);
-      state.floatingTexts.push({
-        x: clamp(event.x, WALL_LEFT + 60, WALL_RIGHT - 60),
-        y: FLOOR_Y - 76,
-        text: "+1",
-        color: event.scorer === "left" ? "#1d7078" : "#e05a47",
-        scale: 1.25,
-        life: 0.95,
-        maxLife: 0.95,
-      });
-      state.shakeMag = Math.max(state.shakeMag, 6);
-      state.shakeTime = Math.max(state.shakeTime, 0.16);
-      emitHud();
-      return;
-    }
-    if (event.kind === "matchOver") {
-      winner = seatToSide(event.winner);
-      sound.matchOver(event.winner === seat);
-      setMode("gameover");
+  // ---------------------------------------------------------------------------
+  // Events → sound, effects, referee, HUD
+
+  function localSide(): Side | null {
+    if (mode === "solo") return "left";
+    if (mode === "online") return seat;
+    return null;
+  }
+
+  function handleEvent(event: SimEvent): void {
+    const me = localSide();
+    const audible = live();
+    effects.onEvent(event, me);
+    switch (event.kind) {
+      case "hit":
+        if (!audible) return;
+        if (event.power) sound.powerHit(event.side === me);
+        else sound.hit(event.intensity, event.side === me);
+        return;
+      case "dash":
+        if (audible) sound.dash(event.side === me);
+        return;
+      case "net":
+        if (audible) sound.net(event.intensity);
+        return;
+      case "wall":
+        if (audible) sound.wall(event.intensity);
+        return;
+      case "floor":
+        if (audible) sound.floorBounce(event.intensity);
+        return;
+      case "score":
+        referee.signalPoint(event.scorer, event.reason);
+        if (!audible) return;
+        sound.point(event.scorer === me);
+        pointSeq += 1;
+        lastPoint = {
+          scorer: event.scorer,
+          reason: event.reason,
+          seq: pointSeq,
+        };
+        emitHud();
+        return;
+      case "serve":
+        referee.signalServe(event.server);
+        if (audible) emitHud();
+        return;
+      case "matchOver":
+        referee.signalMatchOver();
+        if (!audible) return;
+        winner = event.winner;
+        sound.matchOver(event.winner === me);
+        if (mode === "solo") setScreen("over");
+        else emitHud();
+        return;
     }
   }
 
-  function handleServerMessage(msg: ServerMessage): void {
-    if (msg.type === "welcome") {
-      roomCode = msg.roomCode;
-      seat = msg.seat;
-      roomPhase = msg.phase;
-      players = msg.players;
-      connecting = false;
-      online = true;
-      errorMessage = null;
-      state.mode = msg.phase === "playing" ? "playing" : "title";
-      emitHud();
+  /** Online: only our own predicted contacts sound instantly. */
+  function handlePredictedEvent(event: SimEvent): void {
+    if ((event.kind === "hit" || event.kind === "dash") && event.side !== seat)
       return;
-    }
-
-    if (msg.type === "room") {
-      roomPhase = msg.phase;
-      players = msg.players;
-      rematchVotes = msg.rematchVotes;
-      if (msg.phase === "playing") {
-        winner = null;
-        state.mode = "playing";
-      } else if (msg.phase === "waiting") {
-        winner = null;
-        state.mode = "title";
-        startDemoRally(state);
-      } else if (msg.phase === "gameover") {
-        state.mode = "gameover";
-      }
-      emitHud();
-      return;
-    }
-
-    if (msg.type === "snapshot") {
-      applyNetSnapshot(state, msg.state);
-      if (
-        state.phase !== "serve" &&
-        Math.hypot(state.ball.vx, state.ball.vy) > 220
-      ) {
-        state.ball.trail.push({
-          x: state.ball.x,
-          y: state.ball.y,
-          r: BALL_R,
-          life: 0.24,
-        });
-        if (state.ball.trail.length > 18) state.ball.trail.shift();
-      }
-      emitHud();
-      return;
-    }
-
-    if (msg.type === "event") {
-      handleRemoteEvent(msg.event);
-      return;
-    }
-
-    if (msg.type === "pong") {
-      pingMs = Math.max(0, Math.round(performance.now() - msg.t));
-      emitHud();
-      return;
-    }
-
-    if (msg.type === "error") {
-      errorMessage = msg.message;
-      emitHud();
+    if (
+      event.kind === "hit" ||
+      event.kind === "dash" ||
+      event.kind === "net" ||
+      event.kind === "wall" ||
+      event.kind === "floor"
+    ) {
+      handleEvent(event);
     }
   }
 
-  function cleanupTransport(): void {
+  /** Online: the server is the authority on everything we did not predict. */
+  function handleServerEvent(event: SimEvent): void {
+    if ((event.kind === "hit" || event.kind === "dash") && event.side === seat)
+      return;
+    if (event.kind === "net" || event.kind === "wall" || event.kind === "floor")
+      return;
+    handleEvent(event);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Solo
+
+  function soloInput(sim: SimState): StepInput {
+    const px = pointer.inside ? pointer.x : sim.strikers.left.x;
+    const py = pointer.inside ? pointer.y : sim.strikers.left.y;
+    return {
+      left: { kind: "pointer", x: px, y: py, power: powerDown() },
+      right: { kind: "ai", config: DIFFICULTIES[difficulty] },
+    };
+  }
+
+  function demoInput(): StepInput {
+    return {
+      left: { kind: "ai", config: DEMO_PLAYER_CONFIG },
+      right: { kind: "ai", config: DIFFICULTIES.normal },
+    };
+  }
+
+  function resetPresentation(): void {
+    effects.clear();
+    referee.reset();
+    accumulator = 0;
+  }
+
+  function startSolo(): void {
+    sound.ensure();
+    leaveOnline();
+    mode = "solo";
+    winner = null;
+    lastPoint = null;
+    error = null;
+    resetPresentation();
+    solo = createSimState({ winScore: WIN_SCORE });
+    startMatch(solo, "left", handleEvent);
+    capturePose(solo, prevPose);
+    setScreen("playing");
+  }
+
+  function pause(): void {
+    if (mode === "solo" && screen === "playing") setScreen("paused");
+  }
+
+  function resume(): void {
+    if (mode === "solo" && screen === "paused") {
+      lastFrame = performance.now();
+      setScreen("playing");
+    }
+  }
+
+  function restart(): void {
+    if (mode === "online") {
+      requestRematch();
+      return;
+    }
+    startSolo();
+  }
+
+  function quitToTitle(): void {
+    leaveOnline();
+    mode = "title";
+    solo = null;
+    winner = null;
+    lastPoint = null;
+    resetPresentation();
+    demo = createDemo();
+    setScreen("title");
+  }
+
+  // ---------------------------------------------------------------------------
+  // Online
+
+  function stopPing(): void {
     if (pingTimer !== null) {
       window.clearInterval(pingTimer);
       pingTimer = null;
     }
-    if (transport) {
-      const prev = transport;
-      transport = null;
-      prev.close();
-    }
   }
 
-  function leaveRoom(): void {
-    intentionalLeave = true;
-    cleanupTransport();
-    online = false;
+  function leaveOnline(): void {
+    connectAttempt += 1;
+    stopPing();
+    const prev = transport;
+    transport = null;
+    prev?.close();
+    prediction = null;
     connecting = false;
     roomCode = null;
     roomPhase = null;
-    seat = null;
-    pingMs = null;
     players = [];
     rematchVotes = [];
-    winner = null;
-    startDemoRally(state);
-    setMode("title");
+    pingMs = null;
   }
 
-  async function connectToRoom(code: string, rawName: string): Promise<void> {
-    sound.ensure();
-    errorMessage = null;
-    const cleanCode = sanitizeRoomCode(code);
-    if (!cleanCode) {
-      errorMessage = "Enter a valid 4–12 character room code.";
-      emitHud();
-      return;
+  function failOnline(message: string): void {
+    leaveOnline();
+    error = message;
+    if (mode === "online") {
+      mode = "title";
+      resetPresentation();
+      demo = createDemo();
+      screen = "title";
     }
-    const cleanName = sanitizePlayerName(rawName, "Player");
-
-    intentionalLeave = true;
-    cleanupTransport();
-    intentionalLeave = false;
-    connecting = true;
-    roomCode = cleanCode;
     emitHud();
+  }
 
-    const endpoints = buildServerEndpoints(
-      options.serverUrl,
-      cleanCode,
-      cleanName,
-    );
-
-    try {
-      const connected = await connectWebSocket({
-        wsUrl: endpoints.wsUrl,
-        onMessage: handleServerMessage,
-        onClose: () => {
-          if (intentionalLeave || destroyed) return;
-          errorMessage = "Disconnected from room.";
-          leaveRoom();
-        },
-      });
-
-      if (destroyed || intentionalLeave) {
-        connected.close();
+  function handleServerMessage(msg: ServerMessage, arrivalMs: number): void {
+    switch (msg.type) {
+      case "welcome":
+        roomCode = msg.roomCode;
+        seat = msg.seat;
+        roomPhase = msg.phase;
+        players = msg.players;
+        connecting = false;
+        error = null;
+        prediction = new PredictionClient({ seat: msg.seat });
+        setScreen(
+          msg.phase === "gameover"
+            ? "over"
+            : msg.phase === "playing"
+              ? "playing"
+              : "title",
+        );
+        return;
+      case "room": {
+        const prevPhase = roomPhase;
+        roomPhase = msg.phase;
+        players = msg.players;
+        rematchVotes = msg.rematchVotes;
+        if (msg.phase === "playing" && prevPhase !== "playing") {
+          winner = null;
+          lastPoint = null;
+          prediction?.reset();
+          resetPresentation();
+          screen = "playing";
+        } else if (msg.phase === "waiting") {
+          winner = null;
+          screen = "title";
+          if (prevPhase !== "waiting") {
+            prediction?.reset();
+            resetPresentation();
+            demo = createDemo();
+          }
+        } else if (msg.phase === "gameover") {
+          screen = "over";
+        }
+        emitHud();
         return;
       }
-
-      transport = connected;
-      inputSeq = 0;
-
-      connected.send({ type: "ping", t: performance.now() });
-      pingTimer = window.setInterval(() => {
-        transport?.send({ type: "ping", t: performance.now() });
-      }, 2000);
-    } catch {
-      connecting = false;
-      roomCode = null;
-      errorMessage = "Unable to connect to multiplayer server.";
-      emitHud();
+      case "snapshot":
+        if (!prediction) return;
+        prediction.receive(msg, arrivalMs);
+        if (msg.state.winner) winner = msg.state.winner;
+        for (const event of msg.events) handleServerEvent(event);
+        return;
+      case "pong": {
+        const rtt = Math.max(0, Math.round(performance.now() - msg.t));
+        pingMs = pingMs === null ? rtt : Math.round(pingMs * 0.6 + rtt * 0.4);
+        emitHud();
+        return;
+      }
+      case "error":
+        error = msg.message;
+        emitHud();
+        return;
     }
   }
 
-  async function createOnlineRoom(playerName: string): Promise<void> {
-    sound.ensure();
-    errorMessage = null;
-    connecting = true;
-    emitHud();
-
-    const endpoints = buildServerEndpoints(
-      options.serverUrl,
-      "TEMP",
-      playerName,
-    );
-    try {
-      const res = await fetch(`${endpoints.httpBase}/api/rooms`, {
-        method: "POST",
-      });
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
-      }
-      const data = (await res.json()) as { code?: unknown };
-      if (typeof data.code !== "string") {
-        throw new Error("Invalid room response");
-      }
-      await connectToRoom(data.code, playerName);
-    } catch {
-      connecting = false;
-      errorMessage = "Could not create room on server.";
-      emitHud();
-    }
-  }
-
-  async function joinOnlineRoom(
-    code: string,
-    playerName: string,
+  async function connectToRoom(
+    rawCode: string,
+    rawName: string,
+    attempt: number,
   ): Promise<void> {
-    await connectToRoom(code, playerName);
+    const code = sanitizeRoomCode(rawCode);
+    if (!code) {
+      failOnline("Room codes are 4 to 12 letters and numbers.");
+      return;
+    }
+    const name = sanitizePlayerName(rawName, "Player");
+    await lookupRoom(options.serverUrl, code);
+    if (attempt !== connectAttempt) return;
+
+    const { wsUrl } = buildServerEndpoints(options.serverUrl, code, name);
+    const connected = await connectWebSocket({
+      wsUrl,
+      onMessage: (msg, arrival) => {
+        if (attempt === connectAttempt) handleServerMessage(msg, arrival);
+      },
+      onClose: (info) => {
+        if (attempt === connectAttempt && !destroyed)
+          failOnline(describeClose(info));
+      },
+    });
+    if (attempt !== connectAttempt || destroyed) {
+      connected.close();
+      return;
+    }
+    transport = connected;
+    roomCode = code;
+    const sendPing = (): void =>
+      transport?.send({ type: "ping", t: performance.now() });
+    sendPing();
+    pingTimer = window.setInterval(sendPing, 2000);
+  }
+
+  async function beginOnline(
+    task: (attempt: number) => Promise<void>,
+  ): Promise<void> {
+    sound.ensure();
+    leaveOnline();
+    const attempt = connectAttempt;
+    mode = "online";
+    solo = null;
+    error = null;
+    winner = null;
+    lastPoint = null;
+    connecting = true;
+    screen = "title";
+    emitHud();
+    try {
+      await task(attempt);
+    } catch (err) {
+      if (attempt !== connectAttempt) return;
+      failOnline(
+        err instanceof RoomRequestError
+          ? err.message
+          : "Could not reach the game server.",
+      );
+    }
+  }
+
+  function createOnlineRoom(playerName: string): Promise<void> {
+    return beginOnline(async (attempt) => {
+      const room = await createRoom(options.serverUrl);
+      if (attempt !== connectAttempt) return;
+      await connectToRoom(room.code, playerName, attempt);
+    });
+  }
+
+  function joinOnlineRoom(code: string, playerName: string): Promise<void> {
+    return beginOnline((attempt) => connectToRoom(code, playerName, attempt));
   }
 
   function requestRematch(): void {
-    if (!online || !transport) return;
-    transport.send({ type: "rematch" });
+    if (mode === "online") transport?.send({ type: "rematch" });
   }
 
-  function clearError(): void {
-    errorMessage = null;
-    emitHud();
+  function leaveRoom(): void {
+    quitToTitle();
   }
 
-  const callbacks: SimulationCallbacks = {
-    onScore: (scorer) => {
-      lastScorer = scorer;
-      scoreTick += 1;
-      if (state.mode === "playing") {
-        sound.point(scorer === "player");
-      }
-      emitHud();
-    },
-    onRallyChange: () => emitHud(),
-    onServeChange: () => emitHud(),
-    onMatchOver: (matchWinner) => {
-      winner = matchWinner;
-      sound.matchOver(matchWinner === "player");
-      setMode("gameover");
-    },
-    onHitSound: (intensity, isPlayer) => sound.hit(intensity, isPlayer),
-    onNetSound: (intensity) => sound.net(intensity),
-    onWallSound: (intensity) => sound.wall(intensity),
-    onFloorSound: (intensity) => sound.floorBounce(intensity),
-  };
+  // ---------------------------------------------------------------------------
+  // Input
 
-  function startMatch(): void {
-    if (online) {
-      requestRematch();
-      return;
-    }
-    sound.ensure();
-    winner = null;
-    lastScorer = null;
-    startNewMatch(state, callbacks);
-    setMode("playing");
-  }
-
-  function togglePause(): void {
-    if (online) return;
-    if (state.mode === "playing") setMode("paused");
-    else if (state.mode === "paused") setMode("playing");
-  }
-
-  function resume(): void {
-    if (!online && state.mode === "paused") setMode("playing");
-  }
-
-  function reset(): void {
-    if (online) {
-      leaveRoom();
-      return;
-    }
-    if (state.mode === "title") return;
-    startMatch();
-  }
-
-  function toggleMute(): void {
-    sound.toggleMute();
-  }
-
-  function setDifficulty(difficulty: DifficultyKey): void {
-    state.difficultyKey = difficulty;
-    emitHud();
+  function resize(): void {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    view = fitViewport(window.innerWidth, window.innerHeight, dpr);
+    canvas.width = Math.round(view.width * dpr);
+    canvas.height = Math.round(view.height * dpr);
   }
 
   function recordPointer(clientX: number, clientY: number): void {
-    const pt = clientToWorld(clientX, clientY);
-    state.pointer.inside = true;
-    state.pointer.rawX = pt.x;
-    state.pointer.rawY = pt.y;
-    state.pointer.samples.push({ x: pt.x, y: pt.y, t: state.worldTime });
-    if (state.pointer.samples.length > 16) state.pointer.samples.shift();
-
-    if (online && transport && roomPhase === "playing") {
-      const nowMs = performance.now();
-      if (nowMs - lastInputSentMs >= 14) {
-        lastInputSentMs = nowMs;
-        inputSeq += 1;
-        transport.send({ type: "input", seq: inputSeq, x: pt.x, y: pt.y });
-      }
-    }
+    pointer.x = (clientX - view.offsetX) / view.scale;
+    pointer.y = (clientY - view.offsetY) / view.scale;
+    pointer.inside = true;
   }
 
   const onPointerMove = (e: PointerEvent): void => {
@@ -548,104 +597,255 @@ export function mountGame(
   const onPointerDown = (e: PointerEvent): void => {
     sound.ensure();
     recordPointer(e.clientX, e.clientY);
+    // Only a mouse or pen press on the court itself: touch has no hover, and
+    // clicks on buttons and menus are not swings.
+    if (e.button === 0 && e.pointerType !== "touch" && e.target === canvas) {
+      power.button = true;
+    }
+  };
+  const onPointerUp = (e: PointerEvent): void => {
+    if (e.button === 0) power.button = false;
+  };
+  const releasePower = (): void => {
+    power.key = false;
+    power.button = false;
+  };
+  const onKeyUp = (e: KeyboardEvent): void => {
+    if (e.key === "Shift") power.key = false;
+  };
+  /** No context menu over the game; form fields keep theirs. */
+  const onContextMenu = (e: MouseEvent): void => {
+    const target = e.target instanceof Element ? e.target : null;
+    if (target?.closest("input, textarea, select")) return;
+    e.preventDefault();
   };
   const onKeyDown = (e: KeyboardEvent): void => {
-    const target = e.target as HTMLElement | null;
-    if (
-      target &&
-      (target.tagName === "INPUT" || target.tagName === "TEXTAREA")
-    ) {
-      return;
-    }
-    if (e.code === "KeyM") {
+    const target = e.target instanceof Element ? e.target : null;
+    if (target?.closest("input, textarea, select, dialog")) return;
+    if (e.key === "Shift") {
+      power.key = true;
+    } else if (e.code === "KeyM" && !e.repeat) {
       sound.toggleMute();
-    } else if (e.code === "KeyR" && !online && state.mode !== "title") {
-      startMatch();
-    } else if (e.code === "KeyP" || e.code === "Escape") {
-      togglePause();
-    } else if (e.code === "Space" || e.code === "Enter") {
-      if (!online && (state.mode === "title" || state.mode === "gameover")) {
-        e.preventDefault();
-        startMatch();
-      } else if (online && state.mode === "gameover") {
-        e.preventDefault();
-        requestRematch();
-      } else if (!online && state.mode === "paused") {
-        e.preventDefault();
-        resume();
-      }
+    } else if ((e.code === "Escape" || e.code === "KeyP") && mode === "solo") {
+      // Without this, the same Escape press that opens the pause dialog
+      // also counts as the dialog's cancel action and closes it again.
+      e.preventDefault();
+      if (screen === "playing") pause();
+      else if (screen === "paused") resume();
+    } else if (e.code === "KeyR" && mode === "solo" && screen !== "title") {
+      startSolo();
     }
+  };
+  const onVisibility = (): void => {
+    releasePower();
+    if (document.hidden) pause();
+  };
+  const onMotionPref = (): void => {
+    effects.reducedMotion = reducedMotion.matches;
   };
 
   window.addEventListener("pointermove", onPointerMove, { passive: true });
   window.addEventListener("pointerdown", onPointerDown, { passive: true });
+  window.addEventListener("pointerup", onPointerUp, { passive: true });
+  window.addEventListener("pointercancel", releasePower, { passive: true });
+  window.addEventListener("blur", releasePower);
+  window.addEventListener("contextmenu", onContextMenu);
   window.addEventListener("resize", resize);
   window.addEventListener("keydown", onKeyDown);
+  window.addEventListener("keyup", onKeyUp);
+  document.addEventListener("visibilitychange", onVisibility);
+  reducedMotion.addEventListener("change", onMotionPref);
 
-  let lastFrame = performance.now();
-  function loop(now: number): void {
+  // ---------------------------------------------------------------------------
+  // Frame loop
+
+  function stepLocal(sim: SimState, input: () => StepInput, dt: number): void {
+    accumulator += dt;
+    let steps = 0;
+    while (accumulator >= FIXED_DT && steps < MAX_STEPS_PER_FRAME) {
+      capturePose(sim, prevPose);
+      stepPhysics(sim, input(), handleEvent);
+      accumulator -= FIXED_DT;
+      steps += 1;
+    }
+    if (steps === MAX_STEPS_PER_FRAME) accumulator = 0;
+    capturePose(sim, curPose);
+    lerpPose(prevPose, curPose, accumulator / FIXED_DT, drawPose);
+  }
+
+  function stepOnline(client: PredictionClient, dt: number): SimState {
+    client.reconcile();
+    const sim = client.current;
+    if (!sim || roomPhase === "waiting") {
+      stepLocal(demo, demoInput, dt);
+      return demo;
+    }
+    if (roomPhase === "playing" && transport) {
+      accumulator += dt * client.timeScale();
+      let steps = 0;
+      while (accumulator >= FIXED_DT && steps < MAX_STEPS_PER_FRAME) {
+        const mine = sim.strikers[seat];
+        const x = pointer.inside ? pointer.x : mine.x;
+        const y = pointer.inside ? pointer.y : mine.y;
+        transport.send(client.advance(x, y, powerDown(), handlePredictedEvent));
+        accumulator -= FIXED_DT;
+        steps += 1;
+      }
+      if (steps === MAX_STEPS_PER_FRAME) accumulator = 0;
+    } else {
+      accumulator = 0;
+    }
+    client.decay(dt);
+    capturePose(sim, curPose);
+    lerpPose(
+      client.previousPose,
+      curPose,
+      Math.min(1, accumulator / FIXED_DT),
+      drawPose,
+    );
+    const o = client.offsets;
+    drawPose.ballX += o.ball.x;
+    drawPose.ballY += o.ball.y;
+    drawPose.leftX += o.left.x;
+    drawPose.leftY += o.left.y;
+    drawPose.rightX += o.right.x;
+    drawPose.rightY += o.right.y;
+    return sim;
+  }
+
+  /** Tick sound for the last three seconds of the possession clock. */
+  function tickClock(sim: SimState): void {
+    const counting =
+      live() &&
+      sim !== demo &&
+      (sim.phase === "rally" || sim.phase === "serve");
+    const second = counting ? Math.ceil(possessionSecondsLeft(sim) - 1e-6) : -1;
+    if (second !== lastClockSecond && second >= 1 && second <= 3) {
+      sound.clockTick(second);
+    }
+    lastClockSecond = second;
+  }
+
+  let lastBall = { x: 0, y: 0 };
+  const lastStriker: Record<Side, { x: number; y: number }> = {
+    left: { x: 0, y: 0 },
+    right: { x: 0, y: 0 },
+  };
+
+  function frame(now: number): void {
     if (destroyed) return;
-    const dt = Math.min((now - lastFrame) / 1000, 0.05);
+    const dt = Math.min(Math.max(0, (now - lastFrame) / 1000), 0.1);
     lastFrame = now;
+    clock += dt;
 
-    if (online) {
-      stepAmbientEffects(state, dt);
-      for (let i = state.ball.trail.length - 1; i >= 0; i--) {
-        const pt = state.ball.trail[i];
-        if (!pt) continue;
-        pt.life -= dt;
-        if (pt.life <= 0) state.ball.trail.splice(i, 1);
+    let sim: SimState;
+    if (mode === "online" && prediction) {
+      sim = stepOnline(prediction, dt);
+    } else if (mode === "solo" && solo) {
+      sim = solo;
+      if (screen === "playing")
+        stepLocal(solo, () => soloInput(solo ?? demo), dt);
+      else {
+        capturePose(solo, curPose);
+        lerpPose(prevPose, curPose, accumulator / FIXED_DT, drawPose);
       }
-      for (let i = state.floatingTexts.length - 1; i >= 0; i--) {
-        const f = state.floatingTexts[i];
-        if (!f) continue;
-        f.life -= dt;
-        f.y -= 42 * dt;
-        if (f.life <= 0) state.floatingTexts.splice(i, 1);
-      }
-      if (state.shakeTime > 0) {
-        state.shakeTime -= dt;
-        if (state.shakeTime <= 0) state.shakeMag = 0;
-      }
-    } else if (state.mode !== "paused") {
-      state.worldTime += dt;
-      if (state.mode === "title" || state.mode === "playing") {
-        stepPhysics(state, dt, callbacks);
-      } else {
-        stepAmbientEffects(state, dt);
-      }
+    } else {
+      sim = demo;
+      stepLocal(demo, demoInput, dt);
     }
 
-    renderGame(context, state, view);
-    rafId = requestAnimationFrame(loop);
+    const frozen = mode === "solo" && screen === "paused";
+    if (!frozen && dt > 0) {
+      const ballSpeed =
+        Math.hypot(drawPose.ballX - lastBall.x, drawPose.ballY - lastBall.y) /
+        dt;
+      effects.trackBall(
+        drawPose.ballX,
+        drawPose.ballY,
+        ballSpeed,
+        sim.phase === "rally",
+      );
+      for (const side of ["left", "right"] as const) {
+        const x = side === "left" ? drawPose.leftX : drawPose.rightX;
+        const y = side === "left" ? drawPose.leftY : drawPose.rightY;
+        const last = lastStriker[side];
+        effects.trackStriker(
+          side,
+          x,
+          y,
+          Math.hypot(x - last.x, y - last.y) / dt,
+        );
+        last.x = x;
+        last.y = y;
+      }
+      lastBall = { x: drawPose.ballX, y: drawPose.ballY };
+      effects.update(dt);
+      referee.update(dt, drawPose.ballX);
+    }
+
+    if (sim.phase !== lastHudPhase || sim.server !== lastHudServer) emitHud();
+    tickClock(sim);
+
+    const me = localSide();
+    const showPlay = live() && sim !== demo;
+    renderer.render(
+      {
+        sim,
+        pose: drawPose,
+        effects,
+        referee,
+        time: clock,
+        local: showPlay ? me : null,
+        showScores: showPlay,
+        pointer:
+          showPlay && pointer.inside && screen === "playing" ? pointer : null,
+      },
+      view,
+    );
+    rafId = requestAnimationFrame(frame);
   }
 
   resize();
-  startDemoRally(state);
-  setMode("title");
-  rafId = requestAnimationFrame(loop);
+  capturePose(demo, prevPose);
+  emitHud();
+  rafId = requestAnimationFrame(frame);
 
   return {
-    startMatch,
-    togglePause,
+    startSolo,
+    pause,
     resume,
-    reset,
-    toggleMute,
-    setDifficulty,
+    restart,
+    quitToTitle,
+    toggleMute: () => {
+      sound.toggleMute();
+    },
+    setDifficulty: (next) => {
+      difficulty = next;
+      emitHud();
+    },
     createOnlineRoom,
     joinOnlineRoom,
     requestRematch,
     leaveRoom,
-    clearError,
+    clearError: () => {
+      error = null;
+      emitHud();
+    },
     destroy: () => {
       destroyed = true;
-      intentionalLeave = true;
-      cleanupTransport();
+      leaveOnline();
       cancelAnimationFrame(rafId);
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", releasePower);
+      window.removeEventListener("blur", releasePower);
+      window.removeEventListener("contextmenu", onContextMenu);
       window.removeEventListener("resize", resize);
       window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      document.removeEventListener("visibilitychange", onVisibility);
+      reducedMotion.removeEventListener("change", onMotionPref);
     },
   };
 }
