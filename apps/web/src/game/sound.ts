@@ -13,6 +13,10 @@ export interface SoundEngine {
   dash(isPlayer: boolean): void;
   /** A power push connects: the normal hit, plus a deep boom and crack. */
   powerHit(isPlayer: boolean): void;
+  /** Serve countdown beat: a punchy "bam", a step higher each beat. */
+  countBeat(n: number): void;
+  /** Countdown done: the big "baaaam". */
+  countGo(): void;
   /** Possession clock, last seconds (`second` is 3, 2 or 1). */
   clockTick(second: number): void;
   setMuted(muted: boolean): void;
@@ -318,6 +322,112 @@ export function createSoundEngine(
     }
   }
 
+  /** A short sub-bass drop, the body under every countdown hit. */
+  function thump(
+    c: AudioContext,
+    at: number,
+    from: number,
+    gain: number,
+  ): void {
+    const osc = c.createOscillator();
+    const g = c.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(from, at);
+    osc.frequency.exponentialRampToValueAtTime(40, at + 0.22);
+    g.gain.setValueAtTime(0.001, at);
+    g.gain.linearRampToValueAtTime(gain, at + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.001, at + 0.28);
+    osc.connect(g).connect(c.destination);
+    osc.start(at);
+    osc.stop(at + 0.3);
+  }
+
+  function countBeat(n: number): void {
+    const c = ensure();
+    if (!c) return;
+    const now = c.currentTime;
+    // 3 → 2 → 1 climbs a fourth each time: tension before the release.
+    const step = Math.max(0, 3 - n);
+    const freq = 196 * Math.pow(4 / 3, step);
+    thump(c, now, 140, 0.38);
+    for (const detune of [-7, 7]) {
+      const osc = c.createOscillator();
+      const g = c.createGain();
+      const filter = c.createBiquadFilter();
+      osc.type = "square";
+      osc.frequency.setValueAtTime(freq, now);
+      osc.detune.setValueAtTime(detune, now);
+      filter.type = "lowpass";
+      filter.frequency.setValueAtTime(2600, now);
+      filter.frequency.exponentialRampToValueAtTime(500, now + 0.2);
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.07, now + 0.005);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+      osc.connect(filter).connect(g).connect(c.destination);
+      osc.start(now);
+      osc.stop(now + 0.26);
+    }
+    if (noiseBuffer) {
+      const src = c.createBufferSource();
+      src.buffer = noiseBuffer;
+      const hp = c.createBiquadFilter();
+      hp.type = "highpass";
+      hp.frequency.setValueAtTime(3000, now);
+      const g = c.createGain();
+      g.gain.setValueAtTime(0.14, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
+      src.connect(hp).connect(g).connect(c.destination);
+      src.start(now);
+      src.stop(now + 0.06);
+    }
+  }
+
+  function countGo(): void {
+    const c = ensure();
+    if (!c) return;
+    const now = c.currentTime;
+    thump(c, now, 180, 0.5);
+    // A bright major chord that blooms open and rings out.
+    const root = 196 * Math.pow(4 / 3, 3) * 0.5;
+    for (const ratio of [1, 1.25, 1.5, 2]) {
+      for (const detune of [-9, 9]) {
+        const osc = c.createOscillator();
+        const g = c.createGain();
+        const filter = c.createBiquadFilter();
+        osc.type = "sawtooth";
+        osc.frequency.setValueAtTime(root * ratio, now);
+        osc.detune.setValueAtTime(detune, now);
+        filter.type = "lowpass";
+        filter.Q.setValueAtTime(4, now);
+        filter.frequency.setValueAtTime(400, now);
+        filter.frequency.exponentialRampToValueAtTime(4200, now + 0.12);
+        filter.frequency.exponentialRampToValueAtTime(900, now + 0.9);
+        g.gain.setValueAtTime(0.001, now);
+        g.gain.linearRampToValueAtTime(0.045, now + 0.01);
+        g.gain.setValueAtTime(0.045, now + 0.18);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 1.0);
+        osc.connect(filter).connect(g).connect(c.destination);
+        osc.start(now);
+        osc.stop(now + 1.05);
+      }
+    }
+    if (noiseBuffer) {
+      // Crash: a long bright noise wash.
+      const src = c.createBufferSource();
+      src.buffer = noiseBuffer;
+      src.loop = true;
+      const hp = c.createBiquadFilter();
+      hp.type = "highpass";
+      hp.frequency.setValueAtTime(5000, now);
+      const g = c.createGain();
+      g.gain.setValueAtTime(0.16, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.7);
+      src.connect(hp).connect(g).connect(c.destination);
+      src.start(now);
+      src.stop(now + 0.72);
+    }
+  }
+
   function clockTick(second: number): void {
     const c = ensure();
     if (!c) return;
@@ -355,5 +465,7 @@ export function createSoundEngine(
     dash,
     powerHit,
     clockTick,
+    countBeat,
+    countGo,
   };
 }

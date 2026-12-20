@@ -6,6 +6,7 @@ import {
   decodeSim,
   encodeMessage,
   parseServerMessage,
+  START_COUNTDOWN_S,
   TICK_RATE,
 } from "@cursor-volley/game";
 import type { ServerMessage } from "@cursor-volley/game";
@@ -215,7 +216,9 @@ describe("server", () => {
     });
     expect(carol.status).toBe(409);
 
-    // Alice swings through the serve ball, one input per tick.
+    // The match opens on a countdown; then Alice swings through the serve
+    // ball, one input per tick.
+    await new Promise((r) => setTimeout(r, START_COUNTDOWN_S * 1000 + 150));
     for (let seq = 0; seq < 45; seq++) {
       alice.ws.send(
         encodeMessage({
@@ -242,7 +245,7 @@ describe("server", () => {
     const pong = alice.next((m) => m.type === "pong");
     alice.ws.send(encodeMessage({ type: "ping", t: 123 }));
     expect(await pong).toMatchObject({ type: "pong", t: 123 });
-  });
+  }, 15_000);
 
   test("closes sockets that send garbage", async () => {
     const { http, ws } = boot();

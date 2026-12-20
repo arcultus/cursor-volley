@@ -14,6 +14,8 @@ import {
   WORLD_W,
 } from "@cursor-volley/game";
 import type { Pose, Side, SimState } from "@cursor-volley/game";
+import { GO_LIFE, LAMP_GAP, LIGHT_X, LIGHT_Y, NUMERAL_Y } from "./countdown.ts";
+import type { Countdown } from "./countdown.ts";
 import { INK, sideInk, TRAIL_LIFE } from "./effects.ts";
 import type { Effects } from "./effects.ts";
 import { REF_SHOULDER_Y, REF_X } from "./referee.ts";
@@ -37,6 +39,7 @@ export interface RenderFrame {
   readonly pose: Pose;
   readonly effects: Effects;
   readonly referee: Referee;
+  readonly countdown: Countdown;
   /** Wall-clock seconds, for idle animation. */
   readonly time: number;
   /** Which side the local human controls (null on the title screen). */
@@ -107,6 +110,7 @@ export class Renderer {
     drawStriker(ctx, frame, "right");
     drawStriker(ctx, frame, "left");
     drawClampHint(ctx, frame);
+    if (frame.showScores) drawCountdown(ctx, frame);
     drawRings(ctx, frame.effects);
     drawParticles(ctx, frame.effects);
     drawTexts(ctx, frame.effects);
@@ -287,6 +291,7 @@ function drawPossessionClock(
 ): void {
   const { sim } = frame;
   if (sim.phase !== "rally" && sim.phase !== "serve") return;
+  if (sim.startTicks > 0) return; // the clock waits for the countdown
   const side = sim.possessionSide;
   const left = side === "left";
   const secs = possessionSecondsLeft(sim);
@@ -841,6 +846,113 @@ function drawStriker(
     ctx.textAlign = "center";
     ctx.fillText("You", 0, radius + 26);
   }
+  ctx.restore();
+}
+
+/** Overshooting ease: lands past 1 and settles back, like a rubber stamp. */
+function easeOutBack(t: number): number {
+  const c = 1.9;
+  const u = t - 1;
+  return 1 + (c + 1) * u * u * u + c * u * u;
+}
+
+/**
+ * The serve countdown: a start light hung over the net (one lamp per beat,
+ * all three flash blue on GO) and a huge numeral stamped onto the court.
+ */
+function drawCountdown(
+  ctx: CanvasRenderingContext2D,
+  frame: RenderFrame,
+): void {
+  const cd = frame.countdown;
+  if (cd.shown < 0) return;
+  const still = frame.effects.reducedMotion;
+  const go = cd.shown === 0;
+  const fade = go
+    ? 1 - clamp((cd.age - GO_LIFE * 0.55) / (GO_LIFE * 0.45), 0, 1)
+    : 1;
+  if (fade <= 0) return;
+
+  ctx.save();
+  ctx.globalAlpha = fade;
+
+  // Housing on two cords from the top of the frame.
+  const w = LAMP_GAP * 2 + 76;
+  const h = 64;
+  ctx.strokeStyle = INK.navy;
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(LIGHT_X - w * 0.32, -40);
+  ctx.lineTo(LIGHT_X - w * 0.32, LIGHT_Y - h / 2);
+  ctx.moveTo(LIGHT_X + w * 0.32, -40);
+  ctx.lineTo(LIGHT_X + w * 0.32, LIGHT_Y - h / 2);
+  ctx.stroke();
+  ctx.fillStyle = INK.yellow;
+  ctx.beginPath();
+  ctx.roundRect(LIGHT_X - w / 2 + 5, LIGHT_Y - h / 2 + 5, w, h, 14);
+  ctx.fill();
+  ctx.fillStyle = INK.navy;
+  ctx.beginPath();
+  ctx.roundRect(LIGHT_X - w / 2, LIGHT_Y - h / 2, w, h, 14);
+  ctx.fill();
+
+  const lit = cd.lamps();
+  const blink = go && (still || Math.floor(cd.age * 12) % 2 === 0);
+  for (let i = 0; i < 3; i++) {
+    const x = LIGHT_X + (i - 1) * LAMP_GAP;
+    const on = i < lit;
+    const fresh = on && i === lit - 1 && !go;
+    const pop = fresh && !still ? 1 + Math.max(0, 0.35 - cd.age) * 1.4 : 1;
+    const r = 21 * pop;
+    if (on) {
+      const ink = go ? (blink ? INK.blue : INK.paper) : INK.pink;
+      ctx.fillStyle = INK.yellow;
+      ctx.beginPath();
+      ctx.arc(x + 3, LIGHT_Y + 3, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = ink;
+      ctx.beginPath();
+      ctx.arc(x, LIGHT_Y, r, 0, Math.PI * 2);
+      ctx.fill();
+      // Glint.
+      ctx.fillStyle = INK.paper;
+      ctx.globalAlpha = fade * 0.7;
+      ctx.beginPath();
+      ctx.arc(x - r * 0.35, LIGHT_Y - r * 0.35, r * 0.22, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = fade;
+    } else {
+      ctx.strokeStyle = "rgba(238, 240, 235, 0.28)";
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(x, LIGHT_Y, r - 2, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+
+  // The numeral (or GO), slammed in like a rubber stamp.
+  const label = go ? "GO!" : String(cd.shown);
+  const t = clamp(cd.age / 0.16, 0, 1);
+  const slam = still ? 1 : 1.9 - 0.9 * easeOutBack(t);
+  const fadeOut = go ? 1 : 1 - clamp((cd.age - 0.72) / 0.26, 0, 1);
+  const misreg = still ? 1 : 1 + Math.max(0, 0.3 - cd.age) * 9;
+  ctx.globalAlpha = fade * fadeOut;
+  ctx.translate(LIGHT_X, NUMERAL_Y);
+  ctx.rotate(go ? -0.07 : (cd.shown % 2 === 0 ? 1 : -1) * 0.035);
+  ctx.scale(slam, slam);
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.font = `900 ${go ? 190 : 170}px ${DISPLAY_FONT}`;
+  ctx.fillStyle = INK.yellow;
+  ctx.fillText(label, 8 * misreg, 7 * misreg);
+  ctx.fillStyle = go ? INK.blue : INK.pink;
+  ctx.fillText(label, 0, 0);
+  // Off-register key line, like a third plate printed slightly askew.
+  ctx.globalAlpha = fade * fadeOut * 0.8;
+  ctx.strokeStyle = INK.navy;
+  ctx.lineWidth = 2.5;
+  ctx.lineJoin = "round";
+  ctx.strokeText(label, -4 * misreg, -3 * misreg);
   ctx.restore();
 }
 

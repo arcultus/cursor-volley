@@ -110,6 +110,11 @@ export interface SimState {
   /** Consecutive touches by `lastSideHit`. */
   touches: number;
   hitstop: number;
+  /**
+   * Ticks left in the countdown before a match's first serve. While it runs
+   * the ball cannot be hit and the possession clock is stopped.
+   */
+  startTicks: number;
   /** Half the ball is currently in (or the server's half during a serve). */
   possessionSide: Side;
   /** Ticks the ball has stayed in `possessionSide` (see POSSESSION_LIMIT_S). */

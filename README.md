@@ -5,8 +5,9 @@ A minimal 2D volleyball game where your cursor is the hand. No characters and no
 ## Rules
 
 - First to 11, win by two. Your hand can never cross the net.
+- **Countdown before every serve.** A start light over the net counts 3-2-1 before a match's first serve and 2-1 before each later one. Hands move, but nobody can hit the ball and the clock waits until GO.
 - **Fifteen seconds of possession.** If the ball stays on your side (or you sit on your serve) for 15 seconds, you lose the point. The clock is printed on the holder's half of the floor and ticks out loud for the last three seconds.
-- **Power push.** Press Shift or the left mouse button and your hand dashes in a straight line, ignoring the cursor for a moment. A ball it meets leaves at full speed. It recharges in 2.6 seconds, hit or miss: the yellow ring around a hand means it is ready.
+- **Power push.** Press Shift or the left mouse button and your hand dashes in a straight line, ignoring the cursor for a moment. A ball it meets leaves at full speed. It recharges in 2.6 seconds, hit or miss: the yellow ring around a hand means it is ready. Bots use it too, more often the harder they are.
 - A ball you just hit passes through your own hand while it flies away, so a fast swing can never overtake the ball and block it.
 - Serves float back by the server's wall, like a serve from behind the end line.
 - An up-referee on a stand behind the net blows a pea whistle and signals every call: beckon to serve, ball in, the yellow card for a delay, the next server, and crossed arms at the end of the match.

@@ -62,6 +62,7 @@ describe("protocol", () => {
   test("snapshots round-trip the simulation within wire precision", () => {
     const state = createSimState();
     startMatch(state);
+    state.startTicks = 0;
     for (let i = 0; i < 50; i++) {
       stepPhysics(state, {
         left: { kind: "pointer", x: 150 + i * 12, y: 410 },
@@ -95,6 +96,7 @@ describe("protocol", () => {
   test("power push and ghost state survive the wire", () => {
     const state = createSimState();
     startMatch(state);
+    state.startTicks = 0;
     state.strikers.left.powerCooldown = 77;
     state.strikers.left.dashTicks = 4;
     state.strikers.left.dashX = 0.6;

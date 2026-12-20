@@ -32,6 +32,7 @@ export interface NetSim {
   readonly rallyCrossings: number;
   readonly touches: number;
   readonly hitstop: number;
+  readonly startTicks: number;
   readonly possessionSide: Side;
   readonly possessionTicks: number;
   /**
@@ -138,6 +139,7 @@ export function encodeSim(state: SimState): NetSim {
     rallyCrossings: state.rallyCrossings,
     touches: state.touches,
     hitstop: r3(state.hitstop),
+    startTicks: state.startTicks,
     possessionSide: state.possessionSide,
     possessionTicks: state.possessionTicks,
     ball: [
@@ -227,6 +229,7 @@ export function decodeSim(net: NetSim): SimState {
     rallyCrossings: net.rallyCrossings,
     touches: net.touches,
     hitstop: net.hitstop,
+    startTicks: net.startTicks,
     possessionSide: net.possessionSide,
     possessionTicks: net.possessionTicks,
     ball: {
@@ -371,6 +374,7 @@ function readNetSim(value: unknown): NetSim {
     rallyCrossings: int(o, "rallyCrossings"),
     touches: int(o, "touches"),
     hitstop: num(o, "hitstop"),
+    startTicks: int(o, "startTicks"),
     possessionSide: side(o, "possessionSide"),
     possessionTicks: int(o, "possessionTicks"),
     ball: numArray(o["ball"], 14, 14),

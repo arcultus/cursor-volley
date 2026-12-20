@@ -84,7 +84,10 @@ describe.skipIf(!chrome)("cursor volley in a browser", () => {
     const below = worldToPage(page, 140, 560);
     const above = worldToPage(page, 175, 250);
     await page.mouse.move(below.x, below.y);
-    await page.waitForTimeout(400);
+    // Every match opens on a 3-2-1 countdown; the ball can't be hit until GO.
+    await page.waitForTimeout(1150);
+    await shot(page, "03a-countdown");
+    await page.waitForTimeout(2200);
     await shot(page, "03-solo-serve");
     await page.mouse.move(above.x, above.y, { steps: 6 });
     await page.waitForFunction(
@@ -119,7 +122,7 @@ describe.skipIf(!chrome)("cursor volley in a browser", () => {
     // straight through it and the serve flies.
     const spot = worldToPage(page, 95, 470);
     await page.mouse.move(spot.x, spot.y);
-    await page.waitForTimeout(400);
+    await page.waitForTimeout(3300);
     await page.mouse.down();
     await page.waitForTimeout(90);
     await shot(page, "04b-power-push");
@@ -155,7 +158,7 @@ describe.skipIf(!chrome)("cursor volley in a browser", () => {
     await page.locator("[data-testid=play-bot]").click();
     const start = Date.now();
     // The clock on the floor is in its loud last seconds by now.
-    await page.waitForTimeout(11_300);
+    await page.waitForTimeout(14_300);
     await shot(page, "06-clock");
     await page.waitForFunction(
       () =>
@@ -163,11 +166,12 @@ describe.skipIf(!chrome)("cursor volley in a browser", () => {
           document.querySelector("[aria-live=polite]")?.textContent ?? ""
         ).includes("held too long"),
       undefined,
-      { timeout: 20_000, polling: 100 },
+      { timeout: 25_000, polling: 100 },
     );
     const waited = (Date.now() - start) / 1000;
-    expect(waited).toBeGreaterThan(13.5);
-    expect(waited).toBeLessThan(17.5);
+    // 3 s countdown, then the 15 s clock.
+    expect(waited).toBeGreaterThan(16.5);
+    expect(waited).toBeLessThan(20.5);
     await expect(live(page).textContent()).resolves.toBe(
       "The bot scores. The ball was held too long. 0 to 1.",
     );
@@ -231,7 +235,7 @@ describe.skipIf(!chrome)("cursor volley in a browser", () => {
               document.querySelector("[aria-live=polite]")?.textContent ?? ""
             ).includes("held too long"),
           undefined,
-          { timeout: 20_000, polling: 100 },
+          { timeout: 25_000, polling: 100 },
         ),
       ),
     );
@@ -252,7 +256,7 @@ describe.skipIf(!chrome)("cursor volley in a browser", () => {
     expect(guest.errors).toEqual([]);
     await host.page.context().close();
     await guest.page.context().close();
-  }, 45_000);
+  }, 55_000);
 
   test("online: a room that does not exist fails with a reason", async () => {
     const { page } = await openPage();
@@ -277,9 +281,10 @@ describe.skipIf(!chrome)("cursor volley in a browser", () => {
     await expect(page.locator(".matchup").textContent()).resolves.toContain(
       "on hard",
     );
-    // One stall, then the bot serves out the match (about 55 s).
+    // One stall, then the bot serves out the match (about 85 s with the
+    // countdown before every serve).
     const over = page.locator("dialog[open][data-testid=game-over]");
-    await over.waitFor({ timeout: 110_000 });
+    await over.waitFor({ timeout: 170_000 });
     await expect(over.locator("h2").textContent()).resolves.toBe(
       "The bot wins",
     );
@@ -291,5 +296,5 @@ describe.skipIf(!chrome)("cursor volley in a browser", () => {
     await over.getByRole("button", { name: "Play again" }).click();
     await page.waitForFunction(() => !document.querySelector("dialog[open]"));
     await page.context().close();
-  }, 120_000);
+  }, 180_000);
 });

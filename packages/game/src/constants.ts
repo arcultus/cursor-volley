@@ -29,6 +29,12 @@ export const STRIKER_FOLLOW_RATE = 48;
 /** Per-tick targets kept for swing-velocity estimation (3 ticks ≈ 50 ms). */
 export const CONTROL_HISTORY = 4;
 export const MAX_SWING_SPEED = 1650;
+/** Countdown before a match's first serve: hands move, the ball waits. */
+export const START_COUNTDOWN_S = 3;
+export const START_COUNTDOWN_TICKS = Math.round(START_COUNTDOWN_S * TICK_RATE);
+/** Shorter countdown before every later serve, after a point. */
+export const SERVE_COUNTDOWN_S = 2;
+export const SERVE_COUNTDOWN_TICKS = Math.round(SERVE_COUNTDOWN_S * TICK_RATE);
 /** Serve spot: the ball floats this far in from the server's back wall. */
 export const SERVE_INSET_X = 155;
 
@@ -91,7 +97,7 @@ export const DIFFICULTIES: Record<DifficultyKey, DifficultyConfig> = {
     spikeChance: 0.78,
     swingPower: 1.24,
     serveSpeed: 1.06,
-    powerChance: 0.3,
+    powerChance: 0.25,
   },
   hard: {
     label: "Hard",
@@ -102,7 +108,7 @@ export const DIFFICULTIES: Record<DifficultyKey, DifficultyConfig> = {
     spikeChance: 0.94,
     swingPower: 1.45,
     serveSpeed: 1.2,
-    powerChance: 0.8,
+    powerChance: 0.5,
   },
 };
 

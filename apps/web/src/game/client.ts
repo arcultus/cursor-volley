@@ -25,6 +25,13 @@ import type {
   SimState,
   StepInput,
 } from "@cursor-volley/game";
+import {
+  Countdown,
+  LAMP_GAP,
+  LIGHT_X,
+  LIGHT_Y,
+  NUMERAL_Y,
+} from "./countdown.ts";
 import { Effects } from "./effects.ts";
 import { Referee } from "./referee.ts";
 import { fitViewport, Renderer } from "./renderer.ts";
@@ -128,6 +135,7 @@ function lerpPose(a: Pose, b: Pose, t: number, out: Pose): Pose {
 function createDemo(): SimState {
   const demo = createSimState({ winScore: 0 });
   startMatch(demo, "left");
+  demo.startTicks = 0;
   return demo;
 }
 
@@ -184,6 +192,23 @@ export function mountGame(
   const referee = new Referee((kind) => {
     if (live()) sound.whistle(kind);
   });
+
+  // The serve countdown: beats and GO sound and shine only in real matches,
+  // but the referee waves every serve in, the title demo's too.
+  const countdown = new Countdown(
+    (n) => {
+      if (!live()) return;
+      sound.countBeat(n);
+      const lamp = countdown.lamps() - 1;
+      effects.countBeat(LIGHT_X + (lamp - 1) * LAMP_GAP, LIGHT_Y, NUMERAL_Y);
+    },
+    () => {
+      referee.signalServe(activeSim().server);
+      if (!live()) return;
+      sound.countGo();
+      effects.countGo(LIGHT_X, LIGHT_Y, NUMERAL_Y);
+    },
+  );
 
   const pointer = { x: 0, y: 0, inside: false };
   /** Power push: Shift, or the left mouse button held on the court. */
@@ -286,7 +311,7 @@ export function mountGame(
         emitHud();
         return;
       case "serve":
-        referee.signalServe(event.server);
+        // The referee waves the serve in when the countdown says GO.
         if (audible) emitHud();
         return;
       case "matchOver":
@@ -346,6 +371,7 @@ export function mountGame(
   function resetPresentation(): void {
     effects.clear();
     referee.reset();
+    countdown.reset();
     accumulator = 0;
   }
 
@@ -781,6 +807,7 @@ export function mountGame(
       lastBall = { x: drawPose.ballX, y: drawPose.ballY };
       effects.update(dt);
       referee.update(dt, drawPose.ballX);
+      countdown.update(sim.startTicks, dt);
     }
 
     if (sim.phase !== lastHudPhase || sim.server !== lastHudServer) emitHud();
@@ -794,6 +821,7 @@ export function mountGame(
         pose: drawPose,
         effects,
         referee,
+        countdown,
         time: clock,
         local: showPlay ? me : null,
         showScores: showPlay,

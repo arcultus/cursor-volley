@@ -8,6 +8,8 @@ import {
   POWER_COOLDOWN_TICKS,
   POWER_DASH_TICKS,
   RIGHT_MIN_X,
+  SERVE_COUNTDOWN_TICKS,
+  START_COUNTDOWN_TICKS,
   TICK_RATE,
 } from "./constants.ts";
 import {
@@ -51,6 +53,7 @@ describe("physics", () => {
   test("waits in the serve phase with strikers parked away from the ball", () => {
     const state = createSimState();
     startMatch(state);
+    state.startTicks = 0;
     run(state, 15);
     expect(state.phase).toBe("serve");
     expect(state.server).toBe("left");
@@ -66,6 +69,7 @@ describe("physics", () => {
     const measure = (svy: number): number => {
       const state = createSimState();
       startMatch(state);
+      state.startTicks = 0;
       state.phase = "rally";
       Object.assign(state.ball, { x: 300, y: 400, vx: 0, vy: 480 });
       Object.assign(state.strikers.left, { x: 300, y: 455, vx: 0, vy: svy });
@@ -112,6 +116,7 @@ describe("physics", () => {
   test("serving by swinging through the ball starts the rally toward the net", () => {
     const state = createSimState();
     startMatch(state);
+    state.startTicks = 0;
     const events = run(state, 40, (s, i) => ({
       ...idle(s),
       left: { kind: "pointer", x: 150 + i * 14, y: 410 },
@@ -126,6 +131,7 @@ describe("physics", () => {
   test("allows unlimited consecutive touches on one side", () => {
     const state = createSimState();
     startMatch(state);
+    state.startTicks = 0;
     state.phase = "rally";
     Object.assign(state.ball, { x: 240, y: 330, vx: 0, vy: 200 });
     run(state, 400, (s) => ({
@@ -145,6 +151,7 @@ describe("physics", () => {
     expect(POSSESSION_LIMIT_TICKS).toBe(POSSESSION_LIMIT_S * TICK_RATE);
     const state = createSimState();
     startMatch(state);
+    state.startTicks = 0;
     state.phase = "rally";
     state.possessionSide = "left";
     Object.assign(state.ball, { x: 240, y: 330, vx: 0, vy: 200 });
@@ -166,6 +173,7 @@ describe("physics", () => {
   test("sitting on a serve also runs out the clock", () => {
     const state = createSimState();
     startMatch(state, "right");
+    state.startTicks = 0;
     const events = run(state, POSSESSION_LIMIT_TICKS + 1);
     const score = events.find((e) => e.kind === "score");
     expect(
@@ -176,6 +184,7 @@ describe("physics", () => {
   test("a pointer can never pull its striker over the net", () => {
     const state = createSimState();
     startMatch(state);
+    state.startTicks = 0;
     run(state, 60, () => ({
       left: { kind: "pointer", x: 5000, y: 300 },
       right: { kind: "pointer", x: -5000, y: 300 },
@@ -204,6 +213,7 @@ describe("physics", () => {
   test("bot-vs-bot demo keeps rallying with finite values and never crosses the net", () => {
     const state = createSimState({ winScore: 0 });
     startMatch(state);
+    state.startTicks = 0;
     let crossings = 0;
     for (let i = 0; i < 1800; i++) {
       stepPhysics(state, {
@@ -229,6 +239,7 @@ describe("physics", () => {
   test("a swing that overtakes the ball passes through it instead of blocking", () => {
     const state = createSimState();
     startMatch(state);
+    state.startTicks = 0;
     state.phase = "rally";
     // Ball just hit toward the net; the hand whips past it and stops dead
     // right in its path.
@@ -259,6 +270,7 @@ describe("physics", () => {
   test("chasing the ball from behind can still hit it again", () => {
     const state = createSimState();
     startMatch(state);
+    state.startTicks = 0;
     state.phase = "rally";
     Object.assign(state.ball, { x: 300, y: 500, vx: 0, vy: -500, spin: 0 });
     state.ball.ghostSide = "left";
@@ -288,6 +300,7 @@ describe("physics", () => {
   test("power push dashes in a straight line, launches at full speed and cools down", () => {
     const state = createSimState();
     startMatch(state);
+    state.startTicks = 0;
     state.phase = "rally";
     Object.assign(state.ball, { x: 400, y: 300, vx: 0, vy: 0, spin: 0 });
     state.strikers.left.x = 250;
@@ -327,6 +340,7 @@ describe("physics", () => {
     // After the cooldown a fresh press dashes again.
     run(state, POWER_COOLDOWN_TICKS, wander(false), events);
     state.phase = "rally";
+    state.startTicks = 0;
     run(state, 1, wander(true), events);
     expect(
       events.filter((e) => e.kind === "dash").length,
@@ -336,6 +350,7 @@ describe("physics", () => {
   test("a power dash stops at the net instead of crossing it", () => {
     const state = createSimState();
     startMatch(state);
+    state.startTicks = 0;
     state.phase = "rally";
     Object.assign(state.ball, { x: 1000, y: 200, vx: 0, vy: 0 });
     state.strikers.left.x = LEFT_MAX_X - 40;
@@ -358,6 +373,7 @@ describe("physics", () => {
   test("bots use the power push, and only when the smash clears the net", () => {
     const state = createSimState({ winScore: 0 });
     startMatch(state);
+    state.startTicks = 0;
     const ai = { kind: "ai", config: DIFFICULTIES.hard } as const;
     const events: SimEvent[] = [];
     run(state, 60 * 180, () => ({ left: ai, right: ai }), events);
@@ -377,10 +393,10 @@ describe("physics", () => {
       for (let attempt = 0; attempt < 12; attempt++) {
         const state = createSimState();
         startMatch(state, server);
-        resetForServe(state, server);
+        // Through the whole countdown, as in a real match.
         const ai = { kind: "ai", config: DIFFICULTIES.normal } as const;
         let crossed = false;
-        for (let i = 0; i < 400 && state.phase !== "scored"; i++) {
+        for (let i = 0; i < 600 && state.phase !== "scored"; i++) {
           stepPhysics(state, { left: ai, right: ai });
           if (state.phase === "rally") {
             const onOther =
@@ -394,9 +410,30 @@ describe("physics", () => {
     }
   });
 
+  test("every serve waits for a countdown: the ball can't be hit and the clock stops", () => {
+    const state = createSimState();
+    startMatch(state);
+    expect(state.startTicks).toBe(START_COUNTDOWN_TICKS);
+    // Swing through the serve ball the whole countdown: nothing happens.
+    const swing = (s: SimState, i: number) => ({
+      ...idle(s),
+      left: { kind: "pointer", x: 90 + (i % 30) * 8, y: 400 } as const,
+    });
+    const events = run(state, START_COUNTDOWN_TICKS - 1, swing);
+    expect(events.filter((e) => e.kind === "hit")).toHaveLength(0);
+    expect(state.phase).toBe("serve");
+    expect(state.possessionTicks).toBe(0);
+    run(state, 1, swing);
+    expect(state.startTicks).toBe(0);
+    // A later serve after a point gets the shorter countdown.
+    resetForServe(state, "right");
+    expect(state.startTicks).toBe(SERVE_COUNTDOWN_TICKS);
+  });
+
   test("a match ends at the win score (win by two) and then stops stepping", () => {
     const state = createSimState({ winScore: 3 });
     startMatch(state);
+    state.startTicks = 0;
     state.scores.left = 2;
     state.scores.right = 0;
     state.phase = "rally";

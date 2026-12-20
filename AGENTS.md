@@ -39,6 +39,7 @@ Run from the repo root:
   - `src/game/renderer.ts` — riso-print Canvas 2D renderer (five inks: paper, navy, pink, blue, yellow).
   - `src/game/effects.ts` — particles, rings, trails, floating text and shake, driven by `SimEvent`s.
   - `src/game/referee.ts` — up-referee gesture state machine with two-bone IK arms.
+  - `src/game/countdown.ts` — serve countdown beats (start light, stamped numerals, GO) driven by the sim's `startTicks`.
   - `src/game/sound.ts` — Web Audio SFX synthesizer, including the referee's whistle.
 - `apps/server/` (`@cursor-volley/server`) — `Bun.serve()` HTTP + WebSocket multiplayer server compiled AOT via `bun compile`.
   - `src/config.ts` — typed `HOST`, `PORT`, `ALLOWED_ORIGINS`, `MAX_ROOMS`, `ROOM_CREATES_PER_MINUTE` config loader.

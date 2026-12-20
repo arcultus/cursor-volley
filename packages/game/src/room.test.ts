@@ -165,8 +165,14 @@ describe("RoomEngine", () => {
     // Force a finished match.
     // UNSAFE-CAST(test): reach into private state to skip playing 11 points.
     const internal = room as unknown as {
-      state: { scores: { left: number }; phase: string; winner: string };
+      state: {
+        scores: { left: number };
+        phase: string;
+        winner: string;
+        startTicks: number;
+      };
     };
+    internal.state.startTicks = 0;
     internal.state.scores.left = 11;
     internal.state.phase = "scored";
     for (let i = 1; i <= 120; i++) room.tick(TICK_MS * i);

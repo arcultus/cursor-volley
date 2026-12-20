@@ -231,6 +231,70 @@ export class Effects {
     }
   }
 
+  /** Countdown beat: the newly lit lamp pops and the numeral lands. */
+  countBeat(lampX: number, lampY: number, numeralY: number): void {
+    this.rings.push(
+      { x: lampX, y: lampY, r: 18, maxR: 70, color: INK.pink, alpha: 1 },
+      { x: lampX, y: numeralY, r: 40, maxR: 150, color: INK.navy, alpha: 0.5 },
+    );
+    this.burst(lampX, lampY, 8, INK.pink, 90, 260, Math.PI / 2, Math.PI * 1.6);
+    this.burst(
+      lampX,
+      numeralY + 40,
+      10,
+      INK.navy,
+      120,
+      340,
+      -Math.PI / 2,
+      Math.PI * 1.2,
+    );
+    this.shake(3, 0.1);
+  }
+
+  /** Countdown done: the whole light flashes and the court gets showered. */
+  countGo(x: number, lightY: number, numeralY: number): void {
+    this.rings.push(
+      { x, y: lightY, r: 30, maxR: 190, color: INK.blue, alpha: 1 },
+      { x, y: numeralY, r: 60, maxR: 320, color: INK.yellow, alpha: 1 },
+      { x, y: numeralY, r: 40, maxR: 230, color: INK.pink, alpha: 0.9 },
+    );
+    this.burst(
+      x,
+      numeralY,
+      22,
+      INK.yellow,
+      260,
+      720,
+      Math.PI,
+      Math.PI * 0.5,
+      true,
+    );
+    this.burst(x, numeralY, 22, INK.yellow, 260, 720, 0, Math.PI * 0.5, true);
+    this.burst(
+      x,
+      numeralY,
+      14,
+      INK.pink,
+      200,
+      560,
+      -Math.PI / 2,
+      Math.PI,
+      true,
+    );
+    this.burst(
+      x,
+      numeralY,
+      14,
+      INK.blue,
+      200,
+      560,
+      -Math.PI / 2,
+      Math.PI,
+      true,
+    );
+    this.shake(9, 0.2);
+  }
+
   /** The big one: shockwave rings, a spray of yellow and a hard shake. */
   private powerHit(
     x: number,

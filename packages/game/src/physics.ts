@@ -21,7 +21,9 @@ import {
   POWER_DASH_TICKS,
   RIGHT_MAX_X,
   RIGHT_MIN_X,
+  SERVE_COUNTDOWN_TICKS,
   SERVE_INSET_X,
+  START_COUNTDOWN_TICKS,
   STRIKER_FOLLOW_RATE,
   STRIKER_MAX_Y,
   STRIKER_MIN_Y,
@@ -156,6 +158,7 @@ export function createSimState(options: CreateSimOptions = {}): SimState {
     rallyCrossings: 0,
     touches: 0,
     hitstop: 0,
+    startTicks: 0,
     possessionSide: "left",
     possessionTicks: 0,
     ball: {
@@ -229,6 +232,7 @@ export function resetForServe(
   state.lastSideHit = null;
   state.possessionSide = server;
   state.possessionTicks = 0;
+  state.startTicks = SERVE_COUNTDOWN_TICKS;
 
   const { ball } = state;
   ball.x = serveX(server);
@@ -268,6 +272,7 @@ export function startMatch(
   state.strikers.left.powerCooldown = 0;
   state.strikers.right.powerCooldown = 0;
   resetForServe(state, server, emit);
+  state.startTicks = START_COUNTDOWN_TICKS;
 }
 
 function isMatchDone(state: SimState): boolean {
@@ -464,7 +469,13 @@ function updateAIStriker(
     // possession clock — past half the limit it always plays it over.
     const mustPass = state.possessionTicks > POSSESSION_LIMIT_TICKS * 0.5;
 
-    if (ballOnMySide && readyToHit && dist < 130 && state.phase === "rally") {
+    if (
+      ballOnMySide &&
+      readyToHit &&
+      dist < 130 &&
+      state.phase === "rally" &&
+      !headingOver(state, side)
+    ) {
       // Power push: when it is ready and a straight smash through the ball
       // would clear the net, sometimes take it instead of a normal swing.
       if (
@@ -577,6 +588,23 @@ function updateAIStriker(
 
 /** Per-tick easing factor of a pointer-driven striker toward its target. */
 export const FOLLOW_PER_TICK = 1 - Math.exp(-STRIKER_FOLLOW_RATE * FIXED_DT);
+
+/**
+ * True when `side` just played the ball and it is already on its way over
+ * the net: a bot leaves it alone instead of chasing it and knocking it back.
+ */
+function headingOver(state: SimState, side: Side): boolean {
+  if (state.lastSideHit !== side) return false;
+  const { ball } = state;
+  const towardNet = side === "left" ? ball.vx > 60 : ball.vx < -60;
+  if (!towardNet) return false;
+  for (const p of predictBall(ball, 1.6)) {
+    if (side === "left" ? p.x > NET_X + BALL_R : p.x < NET_X - BALL_R) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /** Move a dashing striker one tick along its straight line. */
 function stepDash(striker: StrikerState, minX: number, maxX: number): void {
@@ -697,9 +725,10 @@ function updatePointerStriker(
   const minX = sideMinX(side);
   const maxX = sideMaxX(side);
 
-  // A press during an impact freeze still counts once the freeze ends.
+  // A press during a freeze (impact or countdown) still counts once it
+  // ends; a release always registers.
   const pressed = power && !control.powerHeld;
-  if (!frozen) control.powerHeld = power;
+  if (!frozen || !power) control.powerHeld = power;
 
   const tx = clamp(rawX, minX, maxX);
   const ty = clamp(rawY, STRIKER_MIN_Y, STRIKER_MAX_Y);
@@ -1191,6 +1220,25 @@ export function stepPhysics(
     state.hitstop = Math.max(0, state.hitstop - dt);
     driveStriker(state, "left", input.left, true, emit);
     driveStriker(state, "right", input.right, true, emit);
+    decayVisuals(state, dt);
+    return;
+  }
+
+  if (state.startTicks > 0) {
+    // Serve countdown: hands move freely, the ball floats untouchable and
+    // the possession clock waits.
+    state.startTicks -= 1;
+    driveStriker(state, "left", input.left, true, emit);
+    driveStriker(state, "right", input.right, true, emit);
+    // Bots line up behind the serve ball but start their swing only at GO.
+    for (const side of SIDES) {
+      const ai = ofSide(state.ai, side);
+      ai.servePhase = 0;
+      ai.serveTimer = 0;
+      ai.swingCommit = 0;
+    }
+    stepBall(state, dt);
+    tickTimers(state);
     decayVisuals(state, dt);
     return;
   }
