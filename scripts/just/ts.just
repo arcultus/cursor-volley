@@ -11,7 +11,6 @@ lint: scripts-lint
     bun lint --max-warnings=0
     bun check -p packages/game
     bun check -p apps/server
-    bun check -p apps/cf-worker
     bun check -p apps/web
     bun check -p e2e
 

@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Minimal 2D hover-and-swing volleyball game (no characters, unlimited touches, solo vs bot & online 1v1 multiplayer), structured as a Bun workspaces monorepo with Astro SSR, SolidJS UI, an AOT-compiled Bun multiplayer server, and a Cloudflare Workers Durable Object adapter.
+Minimal 2D hover-and-swing volleyball game (no characters, unlimited touches, solo vs bot & online 1v1 multiplayer), structured as a Bun workspaces monorepo with Astro SSR, SolidJS UI, and an AOT-compiled Bun multiplayer server.
 
 ## Commands
 
@@ -23,7 +23,7 @@ Run from the repo root:
 
 ## Layout
 
-- `packages/game/` (`@cursor-volley/game`) — pure DOM-free, runtime-agnostic simulation and multiplayer core shared by web, Bun server, and Cloudflare Worker.
+- `packages/game/` (`@cursor-volley/game`) — pure DOM-free, runtime-agnostic simulation and multiplayer core shared by web and the Bun server.
   - `src/constants.ts` — world dimensions, radii, gravity, `TICK_RATE`/`FIXED_DT`, and bot difficulty presets.
   - `src/types.ts` — shared TypeScript types.
   - `src/physics.ts` — swept-circle collision, progressive swing curve, power-push dash, ball ghosting (a just-hit ball passes through its own striker), possession clock, net spring, AI prediction, and shared pointer-driven striker updates.
@@ -47,14 +47,13 @@ Run from the repo root:
   - `src/rooms.ts` — `RoomManager` driving active rooms on a shared 60Hz tick loop with empty-room cleanup.
   - `src/server.ts` — `/health`, `/`, `POST /api/rooms`, `GET /api/rooms/:code`, and `GET /ws`.
   - `Dockerfile` — multi-stage BuildKit image running the trimmed AOT binary on distroless nonroot.
-- `apps/cf-worker/` (`@cursor-volley/cf-worker`) — WebSocket-only Cloudflare Workers + Durable Objects adapter reusing `RoomEngine`.
 - `.github/workflows/` — `ci.yml` (`just ci`) and `docker.yml` (server and web images for amd64 and arm64 on native runners, merged into multi-arch GHCR tags; one shared registry cache per image and arch).
 - `e2e/` — browser end-to-end tests and the harness that starts the server, the built web app and Chromium.
 - `scripts/ts/`, `scripts/just/`, `scripts/bash/setup.sh`, `scripts/powershell/setup.ps1` — repo tooling and setup scripts.
 
 ## Conventions
 
-- Keep `packages/game` DOM-free, dependency-free, and timer-free so it runs identically in browsers, `bun test`, AOT Bun, and Cloudflare Workers.
+- Keep `packages/game` DOM-free, dependency-free, and timer-free so it runs identically in browsers, `bun test`, and AOT Bun.
 - Keep `apps/server` AOT-friendly: strict types, no `any`, no dynamic `import()`, no `eval`, and check with `just aot-check`. In per-tick code, read `Record<Side, T>` with `ofSide(rec, side)` and write with explicit `left`/`right` branches, not `rec[side]`: computed keys push the AOT compiler onto slow paths.
 - Gameplay rules live only in `packages/game` and must stay deterministic for pointer drivers, because the client replays them during reconciliation. Visual-only state (particles, trails, shake, referee) belongs in `apps/web`, driven by `SimEvent`s.
 - Keep the 60fps canvas loop outside SolidJS signals (`apps/web/src/game/client.ts`); emit discrete UI snapshots to SolidJS.

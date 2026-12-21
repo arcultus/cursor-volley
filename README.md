@@ -17,7 +17,6 @@ Structured as a **Bun workspaces** monorepo:
 - `packages/game` — pure DOM-free, runtime-agnostic simulation, protocol validation, and `RoomEngine` (`RoomBroker` / `RoomStorage` interfaces).
 - `apps/web` — **Astro 7 SSR** (`@igloczek/astro-bun-adapter`) + **SolidJS 2** UI + Canvas 2D renderer & WebSocket client.
 - `apps/server` — **Bun.serve()** HTTP + WebSocket multiplayer server, AOT-compiled to a standalone binary (`bun compile`) and packaged in a distroless Docker image.
-- `apps/cf-worker` — **Cloudflare Workers + Durable Objects** WebSocket adapter reusing the same `RoomEngine`.
 
 ## Controls
 
@@ -96,7 +95,7 @@ just tunnel-check     # same setup, smoke-tests room creation and a WebSocket th
   - `just docker-server` builds [apps/server/Dockerfile](apps/server/Dockerfile): the Bun 1.5 AOT binary (`--trim`) on `gcr.io/distroless/cc-debian12:nonroot`, port 3001.
   - `just docker-web` builds [apps/web/Dockerfile](apps/web/Dockerfile): the Astro SSR app on Bun, port 4321. It reads `PUBLIC_SERVER_URL` at runtime.
   - Put both behind one origin: route `/ws`, `/api/*` and `/health` to the server and everything else to the web app, set `PUBLIC_SERVER_URL` and `ALLOWED_ORIGINS` to that origin, and `CLIENT_IP_HEADER` to the proxy's client IP header.
-- **Cloudflare Workers:** See [apps/cf-worker/README.md](apps/cf-worker/README.md).
+- **Cloudflare Workers:** removed for now because it was never tested. To bring the Workers + Durable Objects adapter back, restore `apps/cf-worker/` from version history: it was last present in commit `ec733f89fe6c629dbb8dad406fa3a2b8fc10430c` (`git checkout ec733f8 -- apps/cf-worker`).
 
 ## License
 

@@ -11,14 +11,14 @@ import type { Side, SimEvent, SimState } from "./types.ts";
 
 /**
  * Event broker between a {@link RoomEngine} and the host transport (Bun
- * WebSockets or Cloudflare Durable Object WebSockets).
+ * WebSockets in `apps/server`).
  */
 export interface RoomBroker {
   send(peerId: string, message: ServerMessage): void;
   broadcast(message: ServerMessage): void;
 }
 
-/** Persisted room summary (in memory on Bun, DO storage on Workers). */
+/** Persisted room summary (in memory on the Bun server). */
 export interface RoomSummary {
   readonly code: string;
   readonly phase: RoomPhase;
