@@ -8,7 +8,6 @@ COPY package.json bun.lock bunfig.toml tsconfig.base.json ./
 COPY packages/game/package.json packages/game/
 COPY apps/server/package.json apps/server/
 COPY apps/web/package.json apps/web/
-COPY apps/cf-worker/package.json apps/cf-worker/
 
 RUN --mount=type=cache,id=bun-install,target=/root/.bun/install/cache \
   bun install --frozen-lockfile --ignore-scripts

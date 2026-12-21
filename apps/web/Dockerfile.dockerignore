@@ -10,4 +10,3 @@ CLAUDE.md
 .DS_Store
 Thumbs.db
 scripts
-apps/cf-worker/src
