@@ -103,14 +103,14 @@ export const DIFFICULTIES: Record<DifficultyKey, DifficultyConfig> = {
   },
   hard: {
     label: "Hard",
-    maxSpeed: 1200,
-    accel: 27,
-    reactionDelay: 0.03,
-    predNoise: 5,
-    spikeChance: 0.86,
-    swingPower: 1.32,
-    serveSpeed: 1.14,
-    powerChance: 0.38,
+    maxSpeed: 1060,
+    accel: 23,
+    reactionDelay: 0.045,
+    predNoise: 8,
+    spikeChance: 0.78,
+    swingPower: 1.18,
+    serveSpeed: 1.08,
+    powerChance: 0.28,
   },
 };
 

@@ -113,7 +113,7 @@ describe("bot AI", () => {
 
         let hit = false;
         let crossed = false;
-        for (let t = 0; t < 240 && state.phase === "rally"; t++) {
+        for (let t = 0; t < 320 && state.phase === "rally"; t++) {
           stepPhysics(
             state,
             {

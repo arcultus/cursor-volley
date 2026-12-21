@@ -753,12 +753,12 @@ export function updateAIStriker(
 
           if (pinnedToWall) {
             // Ball pinned against our back wall: drive cleanly up and forward.
-            const aimX = leadX + fwdDir * 32;
-            const aimY = leadY - 22;
+            const aimX = leadX + fwdDir * 36;
+            const aimY = leadY - 28;
             const dx = aimX - striker.x;
             const dy = aimY - striker.y;
             const len = Math.hypot(dx, dy) || 1;
-            const mag = clamp(760 * cfg.swingPower * fallCushion, 380, 920);
+            const mag = clamp(780 * cfg.swingPower * fallCushion, 440, 920);
             swingVx = (dx / len) * mag;
             swingVy = (dy / len) * mag;
             ai.targetX = aimX;

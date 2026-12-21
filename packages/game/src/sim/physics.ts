@@ -680,18 +680,61 @@ function stepBall(state: SimState, subDt: number): void {
   ball.angle += ball.spin * subDt + ball.vx * 0.0014 * subDt;
 }
 
-function collideNet(state: SimState, emit?: EmitEvent): void {
+function collideNet(
+  state: SimState,
+  prevX: number,
+  prevY: number,
+  emit?: EmitEvent,
+): void {
   const { ball, net } = state;
+  const minD = BALL_R + NET_HALF_W;
+
+  // Continuous crossing check: if the ball moved across NET_X during this
+  // substep (either from high speed or from a striker pushing/pinching it
+  // against the net) while below the net tape, bounce it back onto its
+  // starting side so it can never clip through the net.
+  const crossed =
+    (prevX < NET_X && ball.x >= NET_X) || (prevX > NET_X && ball.x <= NET_X);
+  if (crossed) {
+    const spanX = ball.x - prevX;
+    const t = Math.abs(spanX) > 1e-6 ? clamp((NET_X - prevX) / spanX, 0, 1) : 0;
+    const yCross = prevY + (ball.y - prevY) * t;
+    if (yCross > NET_TOP_Y - 8) {
+      const sideSign = prevX < NET_X ? -1 : 1;
+      ball.x = NET_X + sideSign * (minD + 0.5);
+      const vn = ball.vx * sideSign;
+      clearGhost(ball);
+      if (vn < 0) {
+        ball.vx -= 1.68 * vn * sideSign;
+        const impact = clamp(Math.abs(vn) / 680, 0.2, 1);
+        net.vel += Math.sign(-sideSign) * (160 + impact * 280);
+        net.hitY = clamp(ball.y, NET_TOP_Y + 12, FLOOR_Y - 24);
+        net.flash = 0.85;
+        ball.squash = 0.1 + impact * 0.14;
+        ball.squashAngle = sideSign > 0 ? 0 : Math.PI;
+        ball.spin *= 0.8;
+        if (Math.abs(vn) > 60)
+          emit?.({ kind: "net", intensity: impact, y: ball.y });
+      }
+      return;
+    }
+  }
+
   if (ball.y + BALL_R <= NET_TOP_Y - 2) return;
   const closestY = clamp(ball.y, NET_TOP_Y, FLOOR_Y);
   const dx = ball.x - NET_X;
   const dy = ball.y - closestY;
   const dist = Math.hypot(dx, dy);
-  const minD = BALL_R + NET_HALF_W;
   if (dist >= minD) return;
 
-  const nx = dist > 1e-4 ? dx / dist : Math.sign(ball.vx || -1);
-  const ny = dist > 1e-4 ? dy / dist : -1;
+  const prevSideSign = prevX < NET_X ? -1 : prevX > NET_X ? 1 : 0;
+  let nx = dist > 1e-4 ? dx / dist : prevSideSign || Math.sign(ball.vx || -1);
+  let ny = dist > 1e-4 ? dy / dist : -1;
+  // Below the top tape, never resolve the ball onto the opposite side of the net.
+  if (prevSideSign !== 0 && ball.y > NET_TOP_Y + 4 && nx * prevSideSign <= 0) {
+    nx = prevSideSign;
+    ny = 0;
+  }
   ball.x = NET_X + nx * (minD + 0.5);
   ball.y = closestY + ny * (minD + 0.5);
 
@@ -909,6 +952,7 @@ export function stepPhysics(
       );
       if (lHit && !isGhosted(state, "left", lHit)) {
         resolveStrike(state, "left", lHit, input.left.kind === "ai", emit);
+        collideNet(state, bx0, by0, emit);
       }
       const rHit = checkSweptStrike(
         right,
@@ -923,10 +967,11 @@ export function stepPhysics(
       );
       if (rHit && !isGhosted(state, "right", rHit)) {
         resolveStrike(state, "right", rHit, input.right.kind === "ai", emit);
+        collideNet(state, bx0, by0, emit);
       }
     }
 
-    collideNet(state, emit);
+    collideNet(state, bx0, by0, emit);
     collideWalls(state, emit);
     collideFloor(state, emit);
   }

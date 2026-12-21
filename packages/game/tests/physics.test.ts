@@ -446,4 +446,44 @@ describe("physics", () => {
     run(state, 10);
     expect(state.tick).toBe(tick);
   });
+
+  test("pushing or power-smashing the ball into the net never clips it through to the other side", () => {
+    for (const side of ["left", "right"] as const) {
+      for (const power of [false, true]) {
+        const state = createSimState();
+        startMatch(state, side);
+        state.startTicks = 0;
+        state.phase = "rally";
+        const dir = side === "left" ? 1 : -1;
+        // Place the ball right beside the net below the tape and shove straight into it.
+        Object.assign(state.ball, {
+          x: NET_X - dir * 35,
+          y: 500,
+          vx: dir * 200,
+          vy: 0,
+        });
+        const striker = state.strikers[side];
+        striker.x = NET_X - dir * 92;
+        striker.y = 500;
+
+        for (let t = 0; t < 25 && state.phase === "rally"; t++) {
+          stepPhysics(state, {
+            left:
+              side === "left"
+                ? { kind: "pointer", x: NET_X + 200, y: 500, power }
+                : { kind: "pointer", x: 100, y: 500 },
+            right:
+              side === "right"
+                ? { kind: "pointer", x: NET_X - 200, y: 500, power }
+                : { kind: "pointer", x: 1180, y: 500 },
+          });
+          // While below the net tape, the ball must stay on the pushing side.
+          if (state.ball.y > 412) {
+            if (side === "left") expect(state.ball.x).toBeLessThan(NET_X);
+            else expect(state.ball.x).toBeGreaterThan(NET_X);
+          }
+        }
+      }
+    }
+  });
 });
