@@ -1053,15 +1053,6 @@ export function mountGame(
     const inWarmup =
       mode === "online" && roomPhase === "waiting" && practice !== null;
     const showPlay = live() && sim !== demo;
-    const waitingBanner = inWarmup
-      ? {
-          title: "WAITING FOR OPPONENT",
-          subtitle: isPublicRoom
-            ? "QUICK MATCH · PRACTICE ON YOUR HALF"
-            : `ROOM ${roomCode ?? ""} · PRACTICE WHILE THEY JOIN`,
-          side: seat,
-        }
-      : null;
     renderer.render(
       {
         sim,
@@ -1078,7 +1069,7 @@ export function mountGame(
           (screen === "playing" || screen === "waiting")
             ? pointer
             : null,
-        waitingBanner,
+        practiceSide: inWarmup ? seat : null,
       },
       view,
     );
