@@ -1,11 +1,18 @@
 import { Database } from "bun:sqlite";
 import {
+  createEmptySoloStatsByDifficulty,
   createEmptyStats,
   mergePlayerStats,
   sanitizePlayerName,
 } from "@cursor-volley/game";
-import type { MatchHistoryEntry, PlayerStats } from "@cursor-volley/game";
+import type {
+  DifficultyKey,
+  MatchHistoryEntry,
+  PlayerStats,
+  SoloStatsByDifficulty,
+} from "@cursor-volley/game";
 import type { OAuthProviderId } from "./config.ts";
+import { MIGRATIONS, runMigrations } from "./migrations.ts";
 
 export interface UserRecord {
   readonly id: string;
@@ -20,6 +27,7 @@ export interface UserProfile {
   readonly stats: PlayerStats;
   readonly history: readonly MatchHistoryEntry[];
   readonly soloStats: PlayerStats;
+  readonly soloStatsByDifficulty: SoloStatsByDifficulty;
   readonly soloHistory: readonly MatchHistoryEntry[];
 }
 
@@ -67,6 +75,11 @@ interface UserRow {
 }
 
 interface StatsRow {
+  stats_json: string;
+}
+
+interface SoloDifficultyStatsRow {
+  difficulty: string;
   stats_json: string;
 }
 
@@ -119,86 +132,7 @@ export class AppDatabase {
     this.db.run("PRAGMA journal_mode = WAL");
     this.db.run("PRAGMA busy_timeout = 5000");
     this.db.run("PRAGMA foreign_keys = ON");
-    this.migrate();
-  }
-
-  private migrate(): void {
-    this.db.run(`
-      CREATE TABLE IF NOT EXISTS users (
-        id TEXT PRIMARY KEY,
-        provider TEXT NOT NULL,
-        provider_user_id TEXT NOT NULL,
-        display_name TEXT NOT NULL,
-        created_at INTEGER NOT NULL,
-        banned INTEGER NOT NULL DEFAULT 0,
-        UNIQUE(provider, provider_user_id)
-      )
-    `);
-    this.db.run(`
-      CREATE TABLE IF NOT EXISTS sessions (
-        token_hash TEXT PRIMARY KEY,
-        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        created_at INTEGER NOT NULL,
-        expires_at INTEGER NOT NULL
-      )
-    `);
-    this.db.run(`
-      CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)
-    `);
-    this.db.run(`
-      CREATE TABLE IF NOT EXISTS user_stats (
-        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-        stats_json TEXT NOT NULL,
-        updated_at INTEGER NOT NULL
-      )
-    `);
-    this.db.run(`
-      CREATE TABLE IF NOT EXISTS matches (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        played_at INTEGER NOT NULL,
-        opponent_name TEXT NOT NULL,
-        my_score INTEGER NOT NULL,
-        opponent_score INTEGER NOT NULL,
-        won INTEGER NOT NULL,
-        longest_rally INTEGER NOT NULL,
-        duration_seconds INTEGER NOT NULL
-      )
-    `);
-    this.db.run(`
-      CREATE INDEX IF NOT EXISTS idx_matches_user_time ON matches(user_id, played_at DESC)
-    `);
-    this.db.run(`
-      CREATE TABLE IF NOT EXISTS user_solo_stats (
-        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-        stats_json TEXT NOT NULL,
-        updated_at INTEGER NOT NULL
-      )
-    `);
-    this.db.run(`
-      CREATE TABLE IF NOT EXISTS solo_matches (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        played_at INTEGER NOT NULL,
-        opponent_name TEXT NOT NULL,
-        difficulty TEXT NOT NULL,
-        my_score INTEGER NOT NULL,
-        opponent_score INTEGER NOT NULL,
-        won INTEGER NOT NULL,
-        longest_rally INTEGER NOT NULL,
-        duration_seconds INTEGER NOT NULL
-      )
-    `);
-    this.db.run(`
-      CREATE INDEX IF NOT EXISTS idx_solo_matches_user_time ON solo_matches(user_id, played_at DESC)
-    `);
-    this.db.run(`
-      CREATE TABLE IF NOT EXISTS banned_ips (
-        ip TEXT PRIMARY KEY,
-        reason TEXT NOT NULL DEFAULT '',
-        created_at INTEGER NOT NULL
-      )
-    `);
+    runMigrations(this.db, MIGRATIONS);
   }
 
   upsertOAuthUser(
@@ -317,6 +251,21 @@ export class AppDatabase {
         "SELECT stats_json FROM user_solo_stats WHERE user_id = ?",
       )
       .get(userId);
+    const soloDiffRows = this.db
+      .query<SoloDifficultyStatsRow, [string]>(
+        "SELECT difficulty, stats_json FROM user_solo_difficulty_stats WHERE user_id = ?",
+      )
+      .all(userId);
+    const soloStatsByDifficulty = createEmptySoloStatsByDifficulty();
+    for (const row of soloDiffRows) {
+      if (row.difficulty === "easy") {
+        soloStatsByDifficulty.easy = parseStatsJson(row.stats_json);
+      } else if (row.difficulty === "normal") {
+        soloStatsByDifficulty.normal = parseStatsJson(row.stats_json);
+      } else if (row.difficulty === "hard") {
+        soloStatsByDifficulty.hard = parseStatsJson(row.stats_json);
+      }
+    }
     const soloMatchRows = this.db
       .query<SoloMatchRow, [string, number]>(
         `SELECT id, played_at, opponent_name, difficulty, my_score, opponent_score, won, longest_rally, duration_seconds
@@ -345,6 +294,7 @@ export class AppDatabase {
       stats: parseStatsJson(statsRow?.stats_json),
       history,
       soloStats: parseStatsJson(soloStatsRow?.stats_json),
+      soloStatsByDifficulty,
       soloHistory,
     };
   }
@@ -354,8 +304,12 @@ export class AppDatabase {
     delta: Readonly<PlayerStats>,
     entry: MatchHistoryEntry,
     nowMs = Date.now(),
-  ): { soloStats: PlayerStats; soloHistory: readonly MatchHistoryEntry[] } {
-    const diff =
+  ): {
+    soloStats: PlayerStats;
+    soloStatsByDifficulty: SoloStatsByDifficulty;
+    soloHistory: readonly MatchHistoryEntry[];
+  } {
+    const diff: DifficultyKey =
       entry.difficulty === "easy" ||
       entry.difficulty === "normal" ||
       entry.difficulty === "hard"
@@ -376,6 +330,23 @@ export class AppDatabase {
          ON CONFLICT(user_id) DO UPDATE SET stats_json = excluded.stats_json, updated_at = excluded.updated_at`,
         [userId, JSON.stringify(merged), nowMs],
       );
+
+      const diffRow = this.db
+        .query<StatsRow, [string, string]>(
+          "SELECT stats_json FROM user_solo_difficulty_stats WHERE user_id = ? AND difficulty = ?",
+        )
+        .get(userId, diff);
+      const mergedDiff = mergePlayerStats(
+        parseStatsJson(diffRow?.stats_json),
+        delta,
+      );
+      this.db.run(
+        `INSERT INTO user_solo_difficulty_stats (user_id, difficulty, stats_json, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(user_id, difficulty) DO UPDATE SET stats_json = excluded.stats_json, updated_at = excluded.updated_at`,
+        [userId, diff, JSON.stringify(mergedDiff), nowMs],
+      );
+
       this.db.run(
         `INSERT INTO solo_matches (user_id, played_at, opponent_name, difficulty, my_score, opponent_score, won, longest_rally, duration_seconds)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -396,6 +367,8 @@ export class AppDatabase {
     const profile = this.getUserProfile(userId);
     return {
       soloStats: profile?.soloStats ?? merged,
+      soloStatsByDifficulty:
+        profile?.soloStatsByDifficulty ?? createEmptySoloStatsByDifficulty(),
       soloHistory: profile?.soloHistory ?? [],
     };
   }
@@ -403,6 +376,9 @@ export class AppDatabase {
   clearSoloStats(userId: string): void {
     const tx = this.db.transaction(() => {
       this.db.run("DELETE FROM user_solo_stats WHERE user_id = ?", [userId]);
+      this.db.run("DELETE FROM user_solo_difficulty_stats WHERE user_id = ?", [
+        userId,
+      ]);
       this.db.run("DELETE FROM solo_matches WHERE user_id = ?", [userId]);
     });
     tx();

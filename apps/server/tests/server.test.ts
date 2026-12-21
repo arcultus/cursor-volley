@@ -427,6 +427,11 @@ describe("server", () => {
     const afterSolo = (await afterSoloRes.json()) as {
       stats: { wins: number };
       soloStats: { wins: number; powerHits: number };
+      soloStatsByDifficulty: {
+        easy: { wins: number };
+        normal: { wins: number; powerHits: number };
+        hard: { wins: number };
+      };
       soloHistory: Array<{
         opponentName: string;
         mode: string;
@@ -436,6 +441,10 @@ describe("server", () => {
     expect(afterSolo.stats.wins).toBe(1);
     expect(afterSolo.soloStats.wins).toBe(1);
     expect(afterSolo.soloStats.powerHits).toBe(3);
+    expect(afterSolo.soloStatsByDifficulty.normal.wins).toBe(1);
+    expect(afterSolo.soloStatsByDifficulty.normal.powerHits).toBe(3);
+    expect(afterSolo.soloStatsByDifficulty.hard.wins).toBe(0);
+    expect(afterSolo.soloStatsByDifficulty.easy.wins).toBe(0);
     expect(afterSolo.soloHistory[0]).toMatchObject({
       opponentName: "Bot (normal)",
       mode: "solo",
@@ -453,10 +462,12 @@ describe("server", () => {
     ).json()) as {
       stats: { wins: number };
       soloStats: { wins: number };
+      soloStatsByDifficulty: { normal: { wins: number } };
       soloHistory: unknown[];
     };
     expect(afterClear.stats.wins).toBe(1);
     expect(afterClear.soloStats.wins).toBe(0);
+    expect(afterClear.soloStatsByDifficulty.normal.wins).toBe(0);
     expect(afterClear.soloHistory).toHaveLength(0);
 
     // Delete account wipes user, session, stats, and history.

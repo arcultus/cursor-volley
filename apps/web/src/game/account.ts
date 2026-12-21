@@ -1,5 +1,12 @@
-import { createEmptyStats } from "@cursor-volley/game/sim";
-import type { MatchHistoryEntry, PlayerStats } from "@cursor-volley/game/sim";
+import {
+  createEmptySoloStatsByDifficulty,
+  createEmptyStats,
+} from "@cursor-volley/game/sim";
+import type {
+  MatchHistoryEntry,
+  PlayerStats,
+  SoloStatsByDifficulty,
+} from "@cursor-volley/game/sim";
 import { normalizeServerUrl } from "./serverUrl.ts";
 
 export type OAuthProviderId = "discord" | "google" | "github";
@@ -16,6 +23,7 @@ export interface MePayload {
   readonly stats: PlayerStats | null;
   readonly history: readonly MatchHistoryEntry[];
   readonly soloStats: PlayerStats | null;
+  readonly soloStatsByDifficulty: SoloStatsByDifficulty | null;
   readonly soloHistory: readonly MatchHistoryEntry[];
   readonly providers: readonly OAuthProviderId[];
 }
@@ -56,6 +64,16 @@ function parseStats(v: unknown): PlayerStats {
     : createEmptyStats();
 }
 
+function parseStatsByDifficulty(v: unknown): SoloStatsByDifficulty {
+  const raw = asRecord(v);
+  if (!raw) return createEmptySoloStatsByDifficulty();
+  return {
+    easy: parseStats(raw["easy"]),
+    normal: parseStats(raw["normal"]),
+    hard: parseStats(raw["hard"]),
+  };
+}
+
 function parseHistory(v: unknown): MatchHistoryEntry[] {
   // UNSAFE-CAST(json): validated array of server-authored match records.
   return Array.isArray(v) ? (v as MatchHistoryEntry[]) : [];
@@ -78,6 +96,7 @@ export async function fetchMe(
     stats: null,
     history: [],
     soloStats: null,
+    soloStatsByDifficulty: null,
     soloHistory: [],
     providers: [],
   };
@@ -99,6 +118,7 @@ export async function fetchMe(
       stats: parseStats(o["stats"]),
       history: parseHistory(o["history"]),
       soloStats: parseStats(o["soloStats"]),
+      soloStatsByDifficulty: parseStatsByDifficulty(o["soloStatsByDifficulty"]),
       soloHistory: parseHistory(o["soloHistory"]),
       providers,
     };
@@ -114,6 +134,7 @@ export async function recordRemoteSoloMatch(
   fetcher: typeof fetch = fetch,
 ): Promise<{
   soloStats: PlayerStats;
+  soloStatsByDifficulty: SoloStatsByDifficulty;
   soloHistory: readonly MatchHistoryEntry[];
 } | null> {
   try {
@@ -129,6 +150,7 @@ export async function recordRemoteSoloMatch(
     if (!o) return null;
     return {
       soloStats: parseStats(o["soloStats"]),
+      soloStatsByDifficulty: parseStatsByDifficulty(o["soloStatsByDifficulty"]),
       soloHistory: parseHistory(o["soloHistory"]),
     };
   } catch {

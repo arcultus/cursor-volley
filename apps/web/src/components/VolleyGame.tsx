@@ -118,8 +118,10 @@ export default function VolleyGame(props: VolleyGameProps) {
     setOnlineHistory(me.history);
     if (me.user) {
       setNameDraft(me.user.displayName);
-      if (me.soloStats) {
-        setSoloStore(saveSoloStats(me.soloStats, me.soloHistory));
+      if (me.soloStats && me.soloStatsByDifficulty) {
+        setSoloStore(
+          saveSoloStats(me.soloStats, me.soloStatsByDifficulty, me.soloHistory),
+        );
       }
     }
   };
@@ -138,7 +140,13 @@ export default function VolleyGame(props: VolleyGameProps) {
       void recordRemoteSoloMatch(activeServerUrl, delta, entry).then(
         (synced) => {
           if (synced) {
-            setSoloStore(saveSoloStats(synced.soloStats, synced.soloHistory));
+            setSoloStore(
+              saveSoloStats(
+                synced.soloStats,
+                synced.soloStatsByDifficulty,
+                synced.soloHistory,
+              ),
+            );
           }
         },
       );
@@ -677,6 +685,7 @@ export default function VolleyGame(props: VolleyGameProps) {
               onlineStats={onlineStats()}
               onlineHistory={onlineHistory()}
               soloStats={soloStore().stats}
+              soloStatsByDifficulty={soloStore().byDifficulty}
               soloHistory={soloStore().history}
               onClose={() => setProfileOpen(false)}
               onRename={async (nextName) => {
@@ -698,7 +707,11 @@ export default function VolleyGame(props: VolleyGameProps) {
               onDeleteAccount={async () => {
                 // Copy the account's solo stats into browser storage before wiping the server DB.
                 const currentSolo = soloStore();
-                saveSoloStats(currentSolo.stats, currentSolo.history);
+                saveSoloStats(
+                  currentSolo.stats,
+                  currentSolo.byDifficulty,
+                  currentSolo.history,
+                );
                 const ok = await deleteAccount(activeServerUrl);
                 if (ok) {
                   setUser(null);

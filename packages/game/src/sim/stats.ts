@@ -1,4 +1,5 @@
 import { CEIL_LIMIT, FIXED_DT, FLOOR_Y, BALL_R } from "../constants.ts";
+import type { DifficultyKey } from "../constants.ts";
 import type { Side, SimEvent, SimState } from "../types.ts";
 import { opposite } from "./helpers.ts";
 
@@ -84,6 +85,17 @@ export function createEmptyStats(): PlayerStats {
     selfOwns: 0,
     stallsCommitted: 0,
     stallsForced: 0,
+  };
+}
+
+/** Solo lifetime gameplay stats split by bot difficulty. */
+export type SoloStatsByDifficulty = Record<DifficultyKey, PlayerStats>;
+
+export function createEmptySoloStatsByDifficulty(): SoloStatsByDifficulty {
+  return {
+    easy: createEmptyStats(),
+    normal: createEmptyStats(),
+    hard: createEmptyStats(),
   };
 }
 

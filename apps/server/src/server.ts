@@ -1,5 +1,6 @@
 import {
   APP_VERSION,
+  createEmptySoloStatsByDifficulty,
   createEmptyStats,
   encodeMessage,
   FIXED_DT,
@@ -483,6 +484,7 @@ export function startServer(config: ServerConfig): RunningServer {
           stats: profile.stats,
           history: profile.history,
           soloStats: profile.soloStats,
+          soloStatsByDifficulty: profile.soloStatsByDifficulty,
           soloHistory: profile.soloHistory,
           providers,
         });
@@ -533,6 +535,7 @@ export function startServer(config: ServerConfig): RunningServer {
         return respond(request, {
           ok: true,
           soloStats: createEmptyStats(),
+          soloStatsByDifficulty: createEmptySoloStatsByDifficulty(),
           soloHistory: [],
         });
       }

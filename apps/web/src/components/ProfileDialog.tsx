@@ -1,8 +1,22 @@
-import type { MatchHistoryEntry, PlayerStats } from "@cursor-volley/game";
-import { createEffect, createSignal, For, Show } from "solid-js";
+import type {
+  DifficultyKey,
+  MatchHistoryEntry,
+  PlayerStats,
+  SoloStatsByDifficulty,
+} from "@cursor-volley/game/sim";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { authLoginUrl } from "../game/account.ts";
 import type { AccountUser, OAuthProviderId } from "../game/account.ts";
 import "../styles/profile.css";
+
+type SoloFilter = "all" | DifficultyKey;
+
+const SOLO_FILTERS: readonly { key: SoloFilter; label: string }[] = [
+  { key: "all", label: "All" },
+  { key: "hard", label: "Hard" },
+  { key: "normal", label: "Normal" },
+  { key: "easy", label: "Easy" },
+];
 
 export interface ProfileDialogProps {
   open: boolean;
@@ -12,6 +26,7 @@ export interface ProfileDialogProps {
   onlineStats: PlayerStats | null;
   onlineHistory: readonly MatchHistoryEntry[];
   soloStats: PlayerStats;
+  soloStatsByDifficulty: SoloStatsByDifficulty;
   soloHistory: readonly MatchHistoryEntry[];
   onClose: () => void;
   onRename: (nextName: string) => Promise<void>;
@@ -245,7 +260,22 @@ export default function ProfileDialog(props: ProfileDialogProps) {
   let pressedOutside = false;
 
   const [tab, setTab] = createSignal<"online" | "solo">("online");
+  const [soloFilter, setSoloFilter] = createSignal<SoloFilter>("all");
   const [nameDraft, setNameDraft] = createSignal("");
+
+  const filteredSoloStats = createMemo(() => {
+    const f = soloFilter();
+    if (f === "all") return props.soloStats;
+    if (f === "hard") return props.soloStatsByDifficulty.hard;
+    if (f === "normal") return props.soloStatsByDifficulty.normal;
+    return props.soloStatsByDifficulty.easy;
+  });
+
+  const filteredSoloHistory = createMemo(() => {
+    const f = soloFilter();
+    if (f === "all") return props.soloHistory;
+    return props.soloHistory.filter((m) => m.difficulty === f);
+  });
   const [savingName, setSavingName] = createSignal(false);
   const [nameSaved, setNameSaved] = createSignal(false);
   const [confirmDelete, setConfirmDelete] = createSignal(false);
@@ -516,14 +546,37 @@ export default function ProfileDialog(props: ProfileDialogProps) {
           hidden={tab() !== "solo"}
         >
           <div class="profile-body">
-            <p class="muted-note">
-              {props.user
-                ? "Saved to your account, separate from online stats."
-                : "Saved locally in this browser, separate from online stats."}
-            </p>
+            <div class="solo-filter-row">
+              <p class="muted-note">
+                {props.user
+                  ? "Saved to your account, separate from online stats."
+                  : "Saved locally in this browser, separate from online stats."}
+              </p>
+              <div
+                class="filter-group"
+                role="group"
+                aria-label="Filter solo stats by bot difficulty"
+              >
+                <For each={SOLO_FILTERS}>
+                  {(f) => (
+                    <button
+                      type="button"
+                      class={{
+                        "filter-btn": true,
+                        active: soloFilter() === f.key,
+                      }}
+                      aria-pressed={soloFilter() === f.key ? "true" : "false"}
+                      onClick={() => setSoloFilter(f.key)}
+                    >
+                      {f.label}
+                    </button>
+                  )}
+                </For>
+              </div>
+            </div>
             <StatsBreakdown
-              stats={props.soloStats}
-              history={props.soloHistory}
+              stats={filteredSoloStats()}
+              history={filteredSoloHistory()}
             />
             <Show when={props.soloStats.matchesPlayed > 0}>
               <div class="danger-zone">

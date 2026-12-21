@@ -61,6 +61,44 @@
   padding-top: 0.25rem;
 }
 
+.solo-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.65rem 1.25rem;
+}
+
+.filter-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.85rem;
+}
+
+.filter-btn {
+  padding: 0.1rem 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  font-size: 1.25rem;
+  font-weight: 800;
+  color: var(--navy-soft);
+  transition: color 140ms var(--ease-out);
+}
+
+.filter-btn:hover {
+  color: var(--navy);
+}
+
+.filter-btn.active {
+  color: var(--navy);
+  text-decoration: underline;
+  text-decoration-color: var(--pink);
+  text-decoration-thickness: 0.15em;
+  text-underline-offset: 0.2em;
+}
+
 .signin-box {
   display: flex;
   flex-direction: column;

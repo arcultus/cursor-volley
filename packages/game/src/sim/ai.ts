@@ -1004,8 +1004,8 @@ export function updateAIStriker(
             ai.shotPlan === 2 &&
             !deepBack &&
             !tooLow &&
-            distFromNet < 310 &&
-            leadY < NET_TOP_Y + 26
+            distFromNet < 220 &&
+            leadY < NET_TOP_Y + 12
           ) {
             // Soft net dink / fake-spike tip: gentle high touch that clears the
             // tape and drops short before a deep opponent can get forward.
@@ -1034,12 +1034,12 @@ export function updateAIStriker(
             const wantDeepDrive = targetDist > 420;
             const dropY = wantDeepDrive
               ? -10
-              : wantShortSpike && clearMargin > 75 && distFromNet < 260
-                ? 28
-                : (clearMargin > 115 && distFromNet < 270) ||
-                    (distFromNet < 200 && clearMargin > 68)
-                  ? 22
-                  : clearMargin > 70 && distFromNet < 250
+              : wantShortSpike && clearMargin > 88 && distFromNet < 215
+                ? 26
+                : (clearMargin > 115 && distFromNet < 245) ||
+                    (distFromNet < 195 && clearMargin > 72)
+                  ? 20
+                  : clearMargin > 70 && distFromNet < 235
                     ? 8
                     : -12;
             const aimX = leadX + fwdDir * (wantDeepDrive ? 42 : 34);
