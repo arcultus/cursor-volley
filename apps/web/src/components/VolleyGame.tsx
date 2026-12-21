@@ -1,31 +1,31 @@
-import { WIN_SCORE } from "@cursor-volley/game";
+import { WIN_SCORE } from "@cursor-volley/game/sim";
 import type {
   DifficultyKey,
   MatchHistoryEntry,
   PlayerStats,
   Side,
-} from "@cursor-volley/game";
+} from "@cursor-volley/game/sim";
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import {
-  createEffect,
-  createMemo,
-  createSignal,
-  For,
-  onSettled,
-  Show,
-} from "solid-js";
-import {
+  clearRemoteSoloStats,
   deleteAccount,
   fetchMe,
   logoutAccount,
+  recordRemoteSoloMatch,
   updateDisplayName,
 } from "../game/account.ts";
 import type { AccountUser, OAuthProviderId } from "../game/account.ts";
 import { mountGame } from "../game/client.ts";
 import type { GameController, HudSnapshot } from "../game/client.ts";
-import { clearSoloStats, loadSoloStats } from "../game/soloStats.ts";
-import { fetchLobbyStats } from "../game/transport.ts";
-import type { LobbyStats } from "../game/transport.ts";
-import ProfileDialog from "./ProfileDialog.tsx";
+import { fetchLobbyStats } from "../game/serverUrl.ts";
+import type { LobbyStats } from "../game/serverUrl.ts";
+import {
+  clearSoloStats,
+  loadSoloStats,
+  recordSoloMatch,
+  saveSoloStats,
+} from "../game/soloStats.ts";
+import type ProfileDialogComponent from "./ProfileDialog.tsx";
 
 const LEVELS: readonly { key: DifficultyKey; label: string }[] = [
   { key: "easy", label: "Easy" },
@@ -38,6 +38,8 @@ const NAME_KEY = "cursor-volley:name";
 export interface VolleyGameProps {
   initialDifficulty: DifficultyKey;
   serverUrl: string;
+  version: string;
+  gitSha: string;
 }
 
 function initialHud(difficulty: DifficultyKey): HudSnapshot {
@@ -63,10 +65,14 @@ function initialHud(difficulty: DifficultyKey): HudSnapshot {
   };
 }
 
+function openModalOnMount(el: HTMLDialogElement): void {
+  queueMicrotask(() => {
+    if (el.isConnected && !el.open) el.showModal();
+  });
+}
+
 export default function VolleyGame(props: VolleyGameProps) {
   let canvasEl: HTMLCanvasElement | undefined;
-  let pauseDialog: HTMLDialogElement | undefined;
-  let overDialog: HTMLDialogElement | undefined;
   let inviteDialog: HTMLDialogElement | undefined;
   /** Set when the invite sheet closes because the player pressed Go. */
   let inviteAccepted = false;
@@ -85,9 +91,14 @@ export default function VolleyGame(props: VolleyGameProps) {
   /** Room code from an invite link, while its join sheet is up. */
   const [invite, setInvite] = createSignal<string | null>(null);
   const [profileOpen, setProfileOpen] = createSignal(false);
+  const [ProfileComp, setProfileComp] = createSignal<
+    typeof ProfileDialogComponent | null
+  >(null);
   const [authNotice, setAuthNotice] = createSignal<string | null>(null);
 
   // Optional account & separate solo stats state.
+  // Signed-in players use SQLite as source of truth and browser storage as cache;
+  // offline/guest players store solo stats only in browser storage.
   const [user, setUser] = createSignal<AccountUser | null>(null);
   const [providers, setProviders] = createSignal<readonly OAuthProviderId[]>(
     [],
@@ -105,11 +116,33 @@ export default function VolleyGame(props: VolleyGameProps) {
     setProviders(me.providers);
     setOnlineStats(me.stats);
     setOnlineHistory(me.history);
-    if (me.user) setNameDraft(me.user.displayName);
+    if (me.user) {
+      setNameDraft(me.user.displayName);
+      if (me.soloStats) {
+        setSoloStore(saveSoloStats(me.soloStats, me.soloHistory));
+      }
+    }
   };
 
   const refreshSolo = () => {
     setSoloStore(loadSoloStats());
+  };
+
+  const handleSoloMatchComplete = (
+    delta: PlayerStats,
+    entry: MatchHistoryEntry,
+  ) => {
+    // Update browser cache immediately so the UI is instant even offline.
+    setSoloStore(recordSoloMatch(delta, entry));
+    if (user()) {
+      void recordRemoteSoloMatch(activeServerUrl, delta, entry).then(
+        (synced) => {
+          if (synced) {
+            setSoloStore(saveSoloStats(synced.soloStats, synced.soloHistory));
+          }
+        },
+      );
+    }
   };
 
   onSettled(() => {
@@ -149,9 +182,9 @@ export default function VolleyGame(props: VolleyGameProps) {
       serverUrl: activeServerUrl,
       onHudChange: setHud,
       onStatsUpdated: () => {
-        refreshSolo();
         void refreshAccount();
       },
+      onSoloMatchComplete: handleSoloMatchComplete,
     });
 
     void refreshAccount();
@@ -173,20 +206,6 @@ export default function VolleyGame(props: VolleyGameProps) {
     };
   });
 
-  createEffect(
-    () => invite(),
-    (code) => syncDialog(inviteDialog, code !== null),
-  );
-
-  // Native modal dialogs follow the controller's screen.
-  createEffect(
-    () => hud().screen,
-    (screen) => {
-      syncDialog(pauseDialog, screen === "paused");
-      syncDialog(overDialog, screen === "over");
-    },
-  );
-
   const nameOf = (side: Side): string => {
     const h = hud();
     if (!h.online) return side === "left" ? "You" : "Bot";
@@ -195,11 +214,15 @@ export default function VolleyGame(props: VolleyGameProps) {
     return found?.name ?? "Open seat";
   };
 
-  const opponentName = () => {
+  const opponentLabel = () => {
     const h = hud();
-    if (!h.online) return "The bot";
+    if (!h.online) return `Bot (${h.difficulty})`;
     return h.players.find((p) => p.seat !== h.local)?.name ?? "Your opponent";
   };
+
+  const myScore = () => hud().scores[hud().local];
+  const theirScore = () =>
+    hud().scores[hud().local === "left" ? "right" : "left"];
 
   const iWon = () => hud().winner === hud().local;
 
@@ -207,7 +230,8 @@ export default function VolleyGame(props: VolleyGameProps) {
     const h = hud();
     const p = h.lastPoint;
     if (!p) return "";
-    const who = p.scorer === h.local ? "You score" : `${opponentName()} scores`;
+    const who =
+      p.scorer === h.local ? "You score" : `${opponentLabel()} scores`;
     const why = p.reason === "stall" ? " The ball was held too long." : "";
     const mine = h.scores[h.local];
     const theirs = h.scores[h.local === "left" ? "right" : "left"];
@@ -226,8 +250,8 @@ export default function VolleyGame(props: VolleyGameProps) {
     if (!h.online) return "";
     const mine = h.rematchVotes.includes(h.local);
     const theirs = h.rematchVotes.some((s) => s !== h.local);
-    if (mine && !theirs) return `Waiting for ${opponentName()} to say yes.`;
-    if (theirs && !mine) return `${opponentName()} wants a rematch.`;
+    if (mine && !theirs) return `Waiting for ${opponentLabel()} to say yes.`;
+    if (theirs && !mine) return `${opponentLabel()} wants a rematch.`;
     return "";
   };
 
@@ -300,6 +324,11 @@ export default function VolleyGame(props: VolleyGameProps) {
   const openProfile = () => {
     refreshSolo();
     void refreshAccount();
+    if (!ProfileComp()) {
+      void import("./ProfileDialog.tsx").then((m) =>
+        setProfileComp(() => m.default),
+      );
+    }
     setProfileOpen(true);
   };
 
@@ -329,6 +358,9 @@ export default function VolleyGame(props: VolleyGameProps) {
               <span>Cursor</span>
               <span class="wordmark-accent">volley</span>
             </h1>
+            <p class="build-meta">
+              v{props.version} · {props.gitSha}
+            </p>
           </div>
 
           <Show
@@ -338,46 +370,11 @@ export default function VolleyGame(props: VolleyGameProps) {
                 <p class="lede">
                   Your cursor is the hand. Swing through the ball, keep it off
                   your floor, and get it over the net within fifteen seconds.
-                  Hold Shift or click for a power push. First to {WIN_SCORE},
-                  win by two.
+                  Hold Shift or left click for a power push. First to{" "}
+                  {WIN_SCORE}, win by two.
                 </p>
 
                 <div class="menu">
-                  <div class="menu-row">
-                    <button
-                      type="button"
-                      class="menu-item"
-                      data-testid="play-bot"
-                      onClick={() => controller?.startSolo()}
-                    >
-                      Play the bot
-                    </button>
-                    <fieldset class="levels">
-                      <legend class="visually-hidden">Bot difficulty</legend>
-                      <For each={LEVELS}>
-                        {(level) => (
-                          <label
-                            class={{
-                              level: true,
-                              active: hud().difficulty === level.key,
-                            }}
-                          >
-                            <input
-                              type="radio"
-                              name="difficulty"
-                              value={level.key}
-                              checked={hud().difficulty === level.key}
-                              onChange={() =>
-                                controller?.setDifficulty(level.key)
-                              }
-                            />
-                            {level.label}
-                          </label>
-                        )}
-                      </For>
-                    </fieldset>
-                  </div>
-
                   <div class="menu-row">
                     <button
                       type="button"
@@ -466,6 +463,41 @@ export default function VolleyGame(props: VolleyGameProps) {
                       </div>
                     </form>
                   </Show>
+
+                  <div class="menu-row">
+                    <button
+                      type="button"
+                      class="menu-item"
+                      data-testid="play-bot"
+                      onClick={() => controller?.startSolo()}
+                    >
+                      Play the bot
+                    </button>
+                    <fieldset class="levels">
+                      <legend class="visually-hidden">Bot difficulty</legend>
+                      <For each={LEVELS}>
+                        {(level) => (
+                          <label
+                            class={{
+                              level: true,
+                              active: hud().difficulty === level.key,
+                            }}
+                          >
+                            <input
+                              type="radio"
+                              name="difficulty"
+                              value={level.key}
+                              checked={hud().difficulty === level.key}
+                              onChange={() =>
+                                controller?.setDifficulty(level.key)
+                              }
+                            />
+                            {level.label}
+                          </label>
+                        )}
+                      </For>
+                    </fieldset>
+                  </div>
                 </div>
               </>
             }
@@ -503,10 +535,6 @@ export default function VolleyGame(props: VolleyGameProps) {
           </Show>
 
           <footer class="footnote">
-            <span>
-              Press M to mute and Esc to pause. Your hand can never cross the
-              net.
-            </span>
             <span class="footnote-links">
               <button
                 type="button"
@@ -519,6 +547,7 @@ export default function VolleyGame(props: VolleyGameProps) {
               <a href="/privacy">Privacy</a>
               <a href="/terms">Terms</a>
             </span>
+            <span>Press M to mute and Esc to pause.</span>
           </footer>
         </main>
       </Show>
@@ -632,180 +661,203 @@ export default function VolleyGame(props: VolleyGameProps) {
           class={{ hint: true, visible: myServe() }}
           aria-hidden={myServe() ? "false" : "true"}
         >
-          Your serve. Swing up through the ball, or click to smash it.
+          Your serve. Swing up through the ball, or left click to smash it.
         </p>
       </Show>
 
-      <ProfileDialog
-        open={profileOpen()}
-        serverUrl={activeServerUrl}
-        user={user()}
-        providers={providers()}
-        onlineStats={onlineStats()}
-        onlineHistory={onlineHistory()}
-        soloStats={soloStore().stats}
-        soloHistory={soloStore().history}
-        onClose={() => setProfileOpen(false)}
-        onRename={async (nextName) => {
-          const updated = await updateDisplayName(activeServerUrl, nextName);
-          if (updated) {
-            setUser(updated);
-            setNameDraft(updated.displayName);
-          }
-        }}
-        onLogout={async () => {
-          await logoutAccount(activeServerUrl);
-          setUser(null);
-          setOnlineStats(null);
-          setOnlineHistory([]);
-        }}
-        onDeleteAccount={async () => {
-          const ok = await deleteAccount(activeServerUrl);
-          if (ok) {
-            setUser(null);
-            setOnlineStats(null);
-            setOnlineHistory([]);
-          }
-        }}
-        onClearSoloStats={() => {
-          setSoloStore(clearSoloStats());
-        }}
-      />
-
-      <dialog
-        ref={(el) => (inviteDialog = el)}
-        class="sheet invite"
-        aria-labelledby="invite-heading"
-        data-testid="invite"
-        onClose={onInviteClose}
-      >
-        <p class="sheet-note">You're invited to room</p>
-        <h2 id="invite-heading" class="sheet-title">
-          {invite() ?? ""}
-        </h2>
-        <form class="invite-form" onSubmit={onInviteGo}>
-          <div class="field">
-            <label for="invite-name">Your name</label>
-            <input
-              id="invite-name"
-              name="name"
-              type="text"
-              autocomplete="nickname"
-              autocorrect="off"
-              spellcheck={false}
-              enterkeyhint="go"
-              maxlength={20}
-              placeholder="Player"
-              autofocus
-              value={nameDraft()}
-              onInput={(e) => setNameDraft(e.currentTarget.value)}
+      <Show when={profileOpen() && ProfileComp()}>
+        {(Comp) => {
+          const Dialog = Comp();
+          return (
+            <Dialog
+              open={profileOpen()}
+              serverUrl={activeServerUrl}
+              user={user()}
+              providers={providers()}
+              onlineStats={onlineStats()}
+              onlineHistory={onlineHistory()}
+              soloStats={soloStore().stats}
+              soloHistory={soloStore().history}
+              onClose={() => setProfileOpen(false)}
+              onRename={async (nextName) => {
+                const updated = await updateDisplayName(
+                  activeServerUrl,
+                  nextName,
+                );
+                if (updated) {
+                  setUser(updated);
+                  setNameDraft(updated.displayName);
+                }
+              }}
+              onLogout={async () => {
+                await logoutAccount(activeServerUrl);
+                setUser(null);
+                setOnlineStats(null);
+                setOnlineHistory([]);
+              }}
+              onDeleteAccount={async () => {
+                // Copy the account's solo stats into browser storage before wiping the server DB.
+                const currentSolo = soloStore();
+                saveSoloStats(currentSolo.stats, currentSolo.history);
+                const ok = await deleteAccount(activeServerUrl);
+                if (ok) {
+                  setUser(null);
+                  setOnlineStats(null);
+                  setOnlineHistory([]);
+                  setSoloStore(loadSoloStats());
+                }
+              }}
+              onClearSoloStats={async () => {
+                if (user()) await clearRemoteSoloStats(activeServerUrl);
+                setSoloStore(clearSoloStats());
+              }}
             />
-          </div>
-          <button type="submit" class="go" data-testid="invite-go">
-            Go
-          </button>
-        </form>
-        <button
-          type="button"
-          class="action quiet"
-          onClick={() => inviteDialog?.close()}
+          );
+        }}
+      </Show>
+
+      <Show when={invite()}>
+        {(code) => (
+          <dialog
+            ref={(el) => {
+              inviteDialog = el;
+              openModalOnMount(el);
+            }}
+            class="sheet invite"
+            aria-labelledby="invite-heading"
+            data-testid="invite"
+            onClose={onInviteClose}
+          >
+            <p class="sheet-note">You're invited to room</p>
+            <h2 id="invite-heading" class="sheet-title">
+              {code()}
+            </h2>
+            <form class="invite-form" onSubmit={onInviteGo}>
+              <div class="field">
+                <label for="invite-name">Your name</label>
+                <input
+                  id="invite-name"
+                  name="name"
+                  type="text"
+                  autocomplete="nickname"
+                  autocorrect="off"
+                  spellcheck={false}
+                  enterkeyhint="go"
+                  maxlength={20}
+                  placeholder="Player"
+                  autofocus
+                  value={nameDraft()}
+                  onInput={(e) => setNameDraft(e.currentTarget.value)}
+                />
+              </div>
+              <button type="submit" class="go" data-testid="invite-go">
+                Go
+              </button>
+            </form>
+            <button
+              type="button"
+              class="action quiet"
+              onClick={() => inviteDialog?.close()}
+            >
+              Not now
+            </button>
+          </dialog>
+        )}
+      </Show>
+
+      <Show when={hud().screen === "paused"}>
+        <dialog
+          ref={(el) => openModalOnMount(el)}
+          class="sheet"
+          aria-labelledby="pause-heading"
+          onCancel={(e) => {
+            e.preventDefault();
+            controller?.resume();
+          }}
         >
-          Not now
-        </button>
-      </dialog>
-
-      <dialog
-        ref={(el) => (pauseDialog = el)}
-        class="sheet"
-        aria-labelledby="pause-heading"
-        onClose={() => controller?.resume()}
-      >
-        <h2 id="pause-heading" class="sheet-title">
-          Paused
-        </h2>
-        <p class="sheet-score">
-          <span class="ink-left">{hud().scores.left}</span>
-          <span class="dash">to</span>
-          <span class="ink-right">{hud().scores.right}</span>
-        </p>
-        <div class="sheet-actions">
-          <button
-            type="button"
-            class="menu-item"
-            autofocus
-            onClick={() => controller?.resume()}
-          >
-            Resume
-          </button>
-          <button
-            type="button"
-            class="menu-item"
-            onClick={() => controller?.restart()}
-          >
-            Restart
-          </button>
-          <button
-            type="button"
-            class="menu-item"
-            onClick={() => controller?.quitToTitle()}
-          >
-            Back to title
-          </button>
-        </div>
-      </dialog>
-
-      <dialog
-        ref={(el) => (overDialog = el)}
-        class={{ sheet: true, won: iWon() }}
-        aria-labelledby="over-heading"
-        data-testid="game-over"
-        onCancel={(e) => e.preventDefault()}
-      >
-        <h2 id="over-heading" class="sheet-title">
-          {iWon()
-            ? "You win"
-            : hud().online
-              ? `${opponentName()} wins`
-              : "The bot wins"}
-        </h2>
-        <p class="sheet-score">
-          <span class="ink-left">{hud().scores.left}</span>
-          <span class="dash">to</span>
-          <span class="ink-right">{hud().scores.right}</span>
-        </p>
-        <Show when={hud().online}>
-          <p class="sheet-note" role="status">
-            {rematchNote()}
+          <h2 id="pause-heading" class="sheet-title">
+            Paused
+          </h2>
+          <p class="sheet-score">
+            <span class="ink-left">{hud().scores.left}</span>
+            <span class="dash">to</span>
+            <span class="ink-right">{hud().scores.right}</span>
           </p>
-        </Show>
-        <div class="sheet-actions">
-          <button
-            type="button"
-            class="menu-item"
-            autofocus
-            disabled={hud().online && hud().rematchVotes.includes(hud().local)}
-            onClick={() => controller?.restart()}
-          >
-            {hud().online ? "Rematch" : "Play again"}
-          </button>
-          <button
-            type="button"
-            class="menu-item"
-            onClick={() => controller?.quitToTitle()}
-          >
-            {hud().online ? "Leave room" : "Back to title"}
-          </button>
-        </div>
-      </dialog>
+          <div class="sheet-actions">
+            <button
+              type="button"
+              class="menu-item"
+              autofocus
+              onClick={() => controller?.resume()}
+            >
+              Resume
+            </button>
+            <button
+              type="button"
+              class="menu-item"
+              onClick={() => controller?.restart()}
+            >
+              Restart
+            </button>
+            <button
+              type="button"
+              class="menu-item"
+              onClick={() => controller?.quitToTitle()}
+            >
+              Back to title
+            </button>
+          </div>
+        </dialog>
+      </Show>
+
+      <Show when={hud().screen === "over"}>
+        <dialog
+          ref={(el) => openModalOnMount(el)}
+          class={{ sheet: true, won: iWon() }}
+          aria-labelledby="over-heading"
+          data-testid="game-over"
+          onCancel={(e) => e.preventDefault()}
+        >
+          <h2 id="over-heading" class="sheet-title">
+            {iWon() ? "You win" : `${opponentLabel()} wins`}
+          </h2>
+          <p class="sheet-note">
+            {iWon()
+              ? `Beat ${opponentLabel()} ${myScore()}–${theirScore()}`
+              : `Lost to ${opponentLabel()} ${myScore()}–${theirScore()}`}
+          </p>
+          <p class="sheet-score">
+            <span class="ink-left">{hud().scores.left}</span>
+            <span class="dash">to</span>
+            <span class="ink-right">{hud().scores.right}</span>
+          </p>
+          <Show when={hud().online}>
+            <p class="sheet-note" role="status">
+              {rematchNote()}
+            </p>
+          </Show>
+          <div class="sheet-actions">
+            <button
+              type="button"
+              class="menu-item"
+              autofocus
+              disabled={
+                hud().online && hud().rematchVotes.includes(hud().local)
+              }
+              onClick={() => controller?.restart()}
+            >
+              {hud().online ? "Rematch" : "Play again"}
+            </button>
+            <button
+              type="button"
+              class="menu-item"
+              onClick={() => controller?.quitToTitle()}
+            >
+              {hud().online ? "Leave room" : "Back to title"}
+            </button>
+          </div>
+        </dialog>
+      </Show>
     </div>
   );
-}
-
-function syncDialog(
-  dialog: HTMLDialogElement | undefined,
-  open: boolean,
-): void {
-  if (!dialog) return;
-  if (open && !dialog.open) dialog.showModal();
-  else if (!open && dialog.open) dialog.close();
 }

@@ -218,14 +218,13 @@ function powerLineClears(
 /** Pick a serve archetype weighted by bot difficulty. */
 function pickServeStyle(cfg: DifficultyConfig): 0 | 1 | 2 | 3 | 4 {
   const r = Math.random();
-  if (cfg.spikeChance < 0.5) {
-    // Easy: mostly standard & high arcs, occasional float, rare 2-touch toss.
-    if (r < 0.44) return 0;
-    if (r < 0.74) return 1;
-    if (r < 0.94) return 3;
-    return 4;
+  if (cfg.spikeChance < 0.35) {
+    // Easy: varied standard, high sky, and float serves (skips tricky 2-touch toss).
+    if (r < 0.45) return 0;
+    if (r < 0.78) return 1;
+    return 3;
   }
-  if (cfg.spikeChance < 0.85) {
+  if (cfg.spikeChance < 0.72) {
     // Normal: balanced variety across all five archetypes.
     if (r < 0.28) return 0;
     if (r < 0.5) return 1;

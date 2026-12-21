@@ -57,6 +57,8 @@ jobs:
           context: .
           file: apps/${{ matrix.image }}/Dockerfile
           platforms: ${{ matrix.platform }}
+          build-args: |
+            GIT_SHA=${{ github.sha }}
           outputs: ${{ env.CAN_PUSH == 'true' && format('type=image,name=ghcr.io/{0}-{1},push-by-digest=true,name-canonical=true,push=true', github.repository, matrix.image) || 'type=cacheonly' }}
           # One shared registry cache per image and architecture, reused by every branch.
           cache-from: type=registry,ref=ghcr.io/${{ github.repository }}-${{ matrix.image }}:buildcache-${{ matrix.arch }}

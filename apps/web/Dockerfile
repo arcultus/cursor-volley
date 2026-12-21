@@ -32,7 +32,9 @@ RUN --mount=type=cache,id=bun-install,target=/root/.bun/install/cache \
 
 FROM oven/bun:1.5.0-slim AS runtime
 WORKDIR /app
+ARG GIT_SHA=dev
 ENV NODE_ENV=production
+ENV APP_GIT_SHA=$GIT_SHA
 
 # The server bundle still imports solid-js, astro and the adapter at runtime.
 COPY --from=deps /app/package.json ./

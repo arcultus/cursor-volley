@@ -8,26 +8,28 @@ import {
   FIXED_DT,
   MatchStatsTracker,
   possessionSecondsLeft,
-  PredictionClient,
-  sanitizePlayerName,
-  sanitizeRoomCode,
   startMatch,
   stepPhysics,
   stepPracticePhysics,
   WIN_SCORE,
-} from "@cursor-volley/game";
+} from "@cursor-volley/game/sim";
 import type {
-  DifficultyKey,
-  Phase,
   PlayerInfo,
-  Pose,
+  PredictionClient,
   RoomPhase,
   ServerMessage,
+} from "@cursor-volley/game/net";
+import type {
+  DifficultyKey,
+  MatchHistoryEntry,
+  Phase,
+  PlayerStats,
+  Pose,
   Side,
   SimEvent,
   SimState,
   StepInput,
-} from "@cursor-volley/game";
+} from "@cursor-volley/game/sim";
 import {
   Countdown,
   LAMP_GAP,
@@ -36,21 +38,14 @@ import {
   NUMERAL_Y,
 } from "./countdown.ts";
 import { Effects } from "./effects.ts";
+import type * as OnlineDepsModule from "./onlineDeps.ts";
 import { Referee } from "./referee.ts";
 import { fitViewport, Renderer } from "./renderer.ts";
 import type { Viewport } from "./renderer.ts";
-import { recordSoloMatch } from "./soloStats.ts";
-import { createSoundEngine } from "./sound.ts";
-import {
-  buildServerEndpoints,
-  connectWebSocket,
-  createRoom,
-  describeClose,
-  lookupRoom,
-  matchmakeRoom,
-  RoomRequestError,
-} from "./transport.ts";
+import type { SoundEngine } from "./sound.ts";
 import type { GameTransport } from "./transport.ts";
+
+type OnlineDeps = typeof OnlineDepsModule;
 
 /** What the UI is showing on top of the canvas. */
 export type Screen = "title" | "waiting" | "playing" | "paused" | "over";
@@ -106,6 +101,10 @@ export interface GameControllerOptions {
   readonly serverUrl: string;
   readonly onHudChange: (snapshot: HudSnapshot) => void;
   readonly onStatsUpdated?: () => void;
+  readonly onSoloMatchComplete?: (
+    delta: PlayerStats,
+    entry: MatchHistoryEntry,
+  ) => void;
 }
 
 type Mode = "title" | "solo" | "online";
@@ -189,10 +188,100 @@ export function mountGame(
   let lastPoint: PointInfo | null = null;
   let pointSeq = 0;
 
-  const sound = createSoundEngine((muted) => {
-    storeMute(muted);
-    emitHud();
-  }, readStoredMute());
+  // Lazy-loaded online netcode + Web Audio synthesizer so the cold title load
+  // skips protocol/prediction/WebSocket and Web Audio synthesis code until needed.
+  let onlineDepsPromise: Promise<OnlineDeps> | null = null;
+  let onlineDeps: OnlineDeps | null = null;
+  function loadOnlineDeps(): Promise<OnlineDeps> {
+    if (onlineDeps) return Promise.resolve(onlineDeps);
+    if (!onlineDepsPromise) {
+      onlineDepsPromise = import("./onlineDeps.ts").then((mod) => {
+        onlineDeps = mod;
+        return mod;
+      });
+    }
+    return onlineDepsPromise;
+  }
+
+  let mutedState = readStoredMute();
+  let soundEngine: SoundEngine | null = null;
+  let soundLoading: Promise<void> | null = null;
+  function loadSound(): void {
+    if (soundEngine || soundLoading || destroyed) return;
+    soundLoading = import("./sound.ts")
+      .then((mod) => {
+        if (destroyed) return;
+        soundEngine = mod.createSoundEngine((m) => {
+          mutedState = m;
+          storeMute(m);
+          emitHud();
+        }, mutedState);
+        soundEngine.ensure();
+      })
+      .catch(() => {
+        // Audio is optional; keep silent if dynamic import fails.
+      });
+  }
+  const sound: SoundEngine = {
+    ensure() {
+      if (soundEngine) return soundEngine.ensure();
+      loadSound();
+      return null;
+    },
+    toggleMute() {
+      if (soundEngine) return soundEngine.toggleMute();
+      mutedState = !mutedState;
+      storeMute(mutedState);
+      emitHud();
+      return mutedState;
+    },
+    setMuted(muted) {
+      if (soundEngine) {
+        soundEngine.setMuted(muted);
+      } else {
+        mutedState = muted;
+        storeMute(muted);
+        emitHud();
+      }
+    },
+    isMuted: () => (soundEngine ? soundEngine.isMuted() : mutedState),
+    hit(i, m) {
+      soundEngine?.hit(i, m);
+    },
+    powerHit(m) {
+      soundEngine?.powerHit(m);
+    },
+    dash(m) {
+      soundEngine?.dash(m);
+    },
+    net(i) {
+      soundEngine?.net(i);
+    },
+    wall(i) {
+      soundEngine?.wall(i);
+    },
+    floorBounce(i) {
+      soundEngine?.floorBounce(i);
+    },
+    point(m) {
+      soundEngine?.point(m);
+    },
+    matchOver(w) {
+      soundEngine?.matchOver(w);
+    },
+    whistle(k) {
+      soundEngine?.whistle(k);
+    },
+    countBeat(n) {
+      soundEngine?.countBeat(n);
+    },
+    countGo() {
+      soundEngine?.countGo();
+    },
+    clockTick(s) {
+      soundEngine?.clockTick(s);
+    },
+  };
 
   /** Sounds and whistles only for real matches, never the title demo. */
   const live = (): boolean =>
@@ -335,7 +424,8 @@ export function mountGame(
         sound.matchOver(event.winner === me);
         if (mode === "solo" && solo) {
           soloStats.onEvent(event, solo);
-          recordSoloMatch(soloStats.sideStats("left"), {
+          const delta = soloStats.sideStats("left");
+          const entry: MatchHistoryEntry = {
             playedAt: Date.now(),
             opponentName: `Bot (${difficulty})`,
             myScore: solo.scores.left,
@@ -345,8 +435,8 @@ export function mountGame(
             durationSeconds: soloStats.durationSeconds,
             mode: "solo",
             difficulty,
-          });
-          options.onStatsUpdated?.();
+          };
+          options.onSoloMatchComplete?.(delta, entry);
           setScreen("over");
         } else {
           options.onStatsUpdated?.();
@@ -537,7 +627,8 @@ export function mountGame(
         players = msg.players;
         connecting = false;
         error = null;
-        prediction = new PredictionClient({ seat: msg.seat });
+        if (!onlineDeps) return;
+        prediction = new onlineDeps.PredictionClient({ seat: msg.seat });
         if (msg.phase === "waiting") {
           startWarmup(msg.seat);
           setScreen("waiting");
@@ -591,28 +682,29 @@ export function mountGame(
   }
 
   async function connectToRoom(
+    deps: OnlineDeps,
     rawCode: string,
     rawName: string,
     attempt: number,
   ): Promise<void> {
-    const code = sanitizeRoomCode(rawCode);
+    const code = deps.sanitizeRoomCode(rawCode);
     if (!code) {
       failOnline("Room codes are 4 to 12 letters and numbers.");
       return;
     }
-    const name = sanitizePlayerName(rawName, "Player");
-    await lookupRoom(options.serverUrl, code);
+    const name = deps.sanitizePlayerName(rawName, "Player");
+    await deps.lookupRoom(options.serverUrl, code);
     if (attempt !== connectAttempt) return;
 
-    const { wsUrl } = buildServerEndpoints(options.serverUrl, code, name);
-    const connected = await connectWebSocket({
+    const { wsUrl } = deps.buildServerEndpoints(options.serverUrl, code, name);
+    const connected = await deps.connectWebSocket({
       wsUrl,
       onMessage: (msg, arrival) => {
         if (attempt === connectAttempt) handleServerMessage(msg, arrival);
       },
       onClose: (info) => {
         if (attempt === connectAttempt && !destroyed)
-          failOnline(describeClose(info));
+          failOnline(deps.describeClose(info));
       },
     });
     if (attempt !== connectAttempt || destroyed) {
@@ -628,7 +720,7 @@ export function mountGame(
   }
 
   async function beginOnline(
-    task: (attempt: number) => Promise<void>,
+    task: (deps: OnlineDeps, attempt: number) => Promise<void>,
   ): Promise<void> {
     sound.ensure();
     leaveOnline();
@@ -641,12 +733,15 @@ export function mountGame(
     connecting = true;
     screen = "title";
     emitHud();
+    let deps: OnlineDeps | null = null;
     try {
-      await task(attempt);
+      deps = await loadOnlineDeps();
+      if (attempt !== connectAttempt) return;
+      await task(deps, attempt);
     } catch (err) {
       if (attempt !== connectAttempt) return;
       failOnline(
-        err instanceof RoomRequestError
+        deps && err instanceof deps.RoomRequestError
           ? err.message
           : "Could not reach the game server.",
       );
@@ -654,28 +749,28 @@ export function mountGame(
   }
 
   function createOnlineRoom(playerName: string): Promise<void> {
-    return beginOnline(async (attempt) => {
+    return beginOnline(async (deps, attempt) => {
       isPublicRoom = false;
-      const room = await createRoom(options.serverUrl);
+      const room = await deps.createRoom(options.serverUrl);
       if (attempt !== connectAttempt) return;
-      await connectToRoom(room.code, playerName, attempt);
+      await connectToRoom(deps, room.code, playerName, attempt);
     });
   }
 
   function quickMatch(playerName: string): Promise<void> {
-    return beginOnline(async (attempt) => {
+    return beginOnline(async (deps, attempt) => {
       isPublicRoom = true;
       for (let retry = 0; retry < 2; retry++) {
-        const room = await matchmakeRoom(options.serverUrl);
+        const room = await deps.matchmakeRoom(options.serverUrl);
         if (attempt !== connectAttempt) return;
         try {
-          await connectToRoom(room.code, playerName, attempt);
+          await connectToRoom(deps, room.code, playerName, attempt);
           return;
         } catch (err) {
           // If a race filled that public room before our WS opened, retry once.
           if (
             retry === 0 &&
-            err instanceof RoomRequestError &&
+            err instanceof deps.RoomRequestError &&
             err.status === 409
           ) {
             continue;
@@ -687,9 +782,9 @@ export function mountGame(
   }
 
   function joinOnlineRoom(code: string, playerName: string): Promise<void> {
-    return beginOnline((attempt) => {
+    return beginOnline((deps, attempt) => {
       isPublicRoom = false;
-      return connectToRoom(code, playerName, attempt);
+      return connectToRoom(deps, code, playerName, attempt);
     });
   }
 

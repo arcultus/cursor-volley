@@ -2,12 +2,17 @@ import {
   encodeMessage,
   parseServerMessage,
   sanitizeRoomCode,
-} from "@cursor-volley/game";
+} from "@cursor-volley/game/net";
 import type {
   ClientMessage,
   RoomPhase,
   ServerMessage,
-} from "@cursor-volley/game";
+} from "@cursor-volley/game/net";
+import { fetchLobbyStats, normalizeServerUrl } from "./serverUrl.ts";
+import type { LobbyStats } from "./serverUrl.ts";
+
+export { fetchLobbyStats, normalizeServerUrl };
+export type { LobbyStats };
 
 export interface GameTransport {
   send(message: ClientMessage): void;
@@ -36,22 +41,6 @@ export interface ServerEndpoints {
   readonly wsUrl: string;
 }
 
-/** Normalize a configured server address into its HTTP and WebSocket bases. */
-export function normalizeServerUrl(raw: string): {
-  httpBase: string;
-  wsBase: string;
-} {
-  let trimmed = raw.trim().replace(/\/+$/, "");
-  if (!/^[a-z]+:\/\//i.test(trimmed)) trimmed = `http://${trimmed}`;
-  const httpBase = trimmed
-    .replace(/^wss:\/\//i, "https://")
-    .replace(/^ws:\/\//i, "http://");
-  const wsBase = httpBase
-    .replace(/^https:\/\//i, "wss://")
-    .replace(/^http:\/\//i, "ws://");
-  return { httpBase, wsBase };
-}
-
 export function buildServerEndpoints(
   rawHttpOrWsUrl: string,
   roomCode: string,
@@ -67,12 +56,6 @@ export interface RoomInfo {
   readonly phase: RoomPhase;
   readonly playerCount: number;
   readonly isPublic?: boolean;
-}
-
-export interface LobbyStats {
-  readonly onlinePlayers: number;
-  readonly waitingPublicRooms: number;
-  readonly activeRooms: number;
 }
 
 function parseRoomInfo(data: unknown): RoomInfo | null {
@@ -155,32 +138,6 @@ export async function matchmakeRoom(
       502,
     );
   return info;
-}
-
-/** GET /api/lobby: subtle live counts for the title screen. */
-export async function fetchLobbyStats(
-  serverUrl: string,
-  fetcher: typeof fetch = fetch,
-): Promise<LobbyStats | null> {
-  try {
-    const { httpBase } = normalizeServerUrl(serverUrl);
-    const res = await fetcher(`${httpBase}/api/lobby`);
-    if (!res.ok) return null;
-    const data: unknown = await res.json();
-    if (typeof data !== "object" || data === null) return null;
-    const rec = data as Record<string, unknown>;
-    const onlinePlayers =
-      typeof rec["onlinePlayers"] === "number" ? rec["onlinePlayers"] : 0;
-    const waitingPublicRooms =
-      typeof rec["waitingPublicRooms"] === "number"
-        ? rec["waitingPublicRooms"]
-        : 0;
-    const activeRooms =
-      typeof rec["activeRooms"] === "number" ? rec["activeRooms"] : 0;
-    return { onlinePlayers, waitingPublicRooms, activeRooms };
-  } catch {
-    return null;
-  }
 }
 
 /** GET /api/rooms/:code, so a bad code fails with a real reason. */

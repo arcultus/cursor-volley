@@ -1,5 +1,5 @@
-import { createEmptyStats, mergePlayerStats } from "@cursor-volley/game";
-import type { MatchHistoryEntry, PlayerStats } from "@cursor-volley/game";
+import { createEmptyStats, mergePlayerStats } from "@cursor-volley/game/sim";
+import type { MatchHistoryEntry, PlayerStats } from "@cursor-volley/game/sim";
 
 const SOLO_STATS_KEY = "cursor-volley:solo-stats:v1";
 const MAX_HISTORY = 25;
@@ -32,14 +32,13 @@ export function loadSoloStats(): SoloStatsStore {
   }
 }
 
-export function recordSoloMatch(
-  delta: Readonly<PlayerStats>,
-  entry: MatchHistoryEntry,
+export function saveSoloStats(
+  stats: PlayerStats,
+  history: readonly MatchHistoryEntry[],
 ): SoloStatsStore {
-  const current = loadSoloStats();
   const next: SoloStatsStore = {
-    stats: mergePlayerStats(current.stats, delta),
-    history: [entry, ...current.history].slice(0, MAX_HISTORY),
+    stats,
+    history: history.slice(0, MAX_HISTORY),
   };
   try {
     window.localStorage.setItem(SOLO_STATS_KEY, JSON.stringify(next));
@@ -47,6 +46,17 @@ export function recordSoloMatch(
     // Storage disabled; stats still live for the session.
   }
   return next;
+}
+
+export function recordSoloMatch(
+  delta: Readonly<PlayerStats>,
+  entry: MatchHistoryEntry,
+): SoloStatsStore {
+  const current = loadSoloStats();
+  return saveSoloStats(mergePlayerStats(current.stats, delta), [
+    entry,
+    ...current.history,
+  ]);
 }
 
 export function clearSoloStats(): SoloStatsStore {

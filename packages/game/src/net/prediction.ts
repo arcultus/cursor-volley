@@ -1,44 +1,10 @@
 import { FIXED_DT } from "../constants.ts";
-import { opposite } from "../sim/helpers.ts";
+import { capturePose, emptyPose, opposite } from "../sim/helpers.ts";
+import type { Pose } from "../sim/helpers.ts";
 import { stepPhysics } from "../sim/physics.ts";
 import { decodeSim } from "./protocol.ts";
 import type { ClientMessage, SnapshotMessage } from "./protocol.ts";
 import type { EmitEvent, Side, SimState, StepInput } from "../types.ts";
-
-/** Positions the renderer interpolates between ticks. */
-export interface Pose {
-  ballX: number;
-  ballY: number;
-  ballAngle: number;
-  leftX: number;
-  leftY: number;
-  rightX: number;
-  rightY: number;
-}
-
-export function emptyPose(): Pose {
-  return {
-    ballX: 0,
-    ballY: 0,
-    ballAngle: 0,
-    leftX: 0,
-    leftY: 0,
-    rightX: 0,
-    rightY: 0,
-  };
-}
-
-export function capturePose(state: SimState, out: Pose = emptyPose()): Pose {
-  const pose = out;
-  pose.ballX = state.ball.x;
-  pose.ballY = state.ball.y;
-  pose.ballAngle = state.ball.angle;
-  pose.leftX = state.strikers.left.x;
-  pose.leftY = state.strikers.left.y;
-  pose.rightX = state.strikers.right.x;
-  pose.rightY = state.strikers.right.y;
-  return pose;
-}
 
 interface PendingInput {
   readonly seq: number;

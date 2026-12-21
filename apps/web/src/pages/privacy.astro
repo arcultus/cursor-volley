@@ -1,5 +1,6 @@
 ---
 import BaseLayout from "../layouts/BaseLayout.astro";
+import "../styles/legal.css";
 
 const privacyEmail =
   process.env["PUBLIC_PRIVACY_EMAIL"]?.trim() ||
@@ -36,7 +37,7 @@ const privacyEmail =
       <ul>
         <li>Your OAuth provider name and provider user ID</li>
         <li>The display name you pick</li>
-        <li>Your online match history and gameplay stats</li>
+        <li>Your online and solo match history and gameplay stats</li>
         <li>A hashed random session token so you stay signed in</li>
       </ul>
       <p>

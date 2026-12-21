@@ -1,4 +1,6 @@
 import {
+  APP_VERSION,
+  createEmptyStats,
   encodeMessage,
   FIXED_DT,
   MAX_CLIENT_MESSAGE_BYTES,
@@ -7,7 +9,11 @@ import {
   sanitizeRoomCode,
   TICK_RATE,
 } from "@cursor-volley/game";
-import type { MatchCompleteInfo } from "@cursor-volley/game";
+import type {
+  MatchCompleteInfo,
+  MatchHistoryEntry,
+  PlayerStats,
+} from "@cursor-volley/game";
 import {
   buildCookie,
   OAuthManager,
@@ -23,7 +29,90 @@ import { serverLogger } from "./logger.ts";
 import { RoomManager } from "./rooms.ts";
 import type { ManagedRoom } from "./rooms.ts";
 
-export const SERVER_VERSION = "0.4.0";
+export const SERVER_VERSION = APP_VERSION;
+
+function asPlainObject(v: unknown): Record<string, unknown> | null {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return null;
+  // UNSAFE-CAST(json): narrowed to non-null, non-array object above.
+  return v as Record<string, unknown>;
+}
+
+function clampInt(v: unknown, max: number): number {
+  if (typeof v !== "number" || !Number.isFinite(v) || v < 0) return 0;
+  return Math.min(max, Math.round(v));
+}
+
+function parseSoloMatchPayload(
+  raw: unknown,
+  nowMs: number,
+): { delta: PlayerStats; entry: MatchHistoryEntry } | null {
+  const root = asPlainObject(raw);
+  if (!root) return null;
+  const rawDelta = asPlainObject(root["delta"]);
+  const rawEntry = asPlainObject(root["entry"]);
+  if (!rawDelta || !rawEntry) return null;
+
+  const diffRaw = rawEntry["difficulty"];
+  const difficulty =
+    diffRaw === "easy" || diffRaw === "normal" || diffRaw === "hard"
+      ? diffRaw
+      : "normal";
+  const myScore = clampInt(rawEntry["myScore"], 99);
+  const opponentScore = clampInt(rawEntry["opponentScore"], 99);
+  if (myScore === 0 && opponentScore === 0) return null;
+  const won = rawEntry["won"] === true;
+  const longestRally = clampInt(rawEntry["longestRally"], 500);
+  const durationSeconds = clampInt(rawEntry["durationSeconds"], 7200);
+
+  const delta = createEmptyStats();
+  delta.matchesPlayed = 1;
+  delta.wins = won ? 1 : 0;
+  delta.losses = won ? 0 : 1;
+  delta.currentStreak = won ? 1 : 0;
+  delta.bestStreak = won ? 1 : 0;
+  delta.shutouts = won && opponentScore === 0 ? 1 : 0;
+  delta.deuceWins = won && myScore > 11 ? 1 : 0;
+  delta.biggestComeback = clampInt(rawDelta["biggestComeback"], 99);
+  delta.pointsWon = myScore;
+  delta.pointsLost = opponentScore;
+  delta.rallySeconds = clampInt(rawDelta["rallySeconds"], 7200);
+  delta.longestRally = longestRally;
+  delta.normalHits = clampInt(rawDelta["normalHits"], 5000);
+  delta.powerHits = clampInt(rawDelta["powerHits"], 1000);
+  delta.powerDashes = Math.max(
+    delta.powerHits,
+    clampInt(rawDelta["powerDashes"], 2000),
+  );
+  delta.fastestShot = clampInt(rawDelta["fastestShot"], 2500);
+  delta.hardestNormalHit = clampInt(rawDelta["hardestNormalHit"], 2500);
+  delta.totalTouches = clampInt(rawDelta["totalTouches"], 6000);
+  delta.possessions = clampInt(rawDelta["possessions"], 2000);
+  delta.maxJuggles = clampInt(rawDelta["maxJuggles"], 500);
+  delta.floorDigs = clampInt(rawDelta["floorDigs"], 1000);
+  delta.aces = clampInt(rawDelta["aces"], myScore);
+  delta.powerAces = clampInt(rawDelta["powerAces"], delta.aces);
+  delta.ceilingHits = clampInt(rawDelta["ceilingHits"], 1000);
+  delta.wallPoints = clampInt(rawDelta["wallPoints"], myScore);
+  delta.netTapePoints = clampInt(rawDelta["netTapePoints"], myScore);
+  delta.untouchedDrops = clampInt(rawDelta["untouchedDrops"], opponentScore);
+  delta.shankedSaves = clampInt(rawDelta["shankedSaves"], opponentScore);
+  delta.selfOwns = clampInt(rawDelta["selfOwns"], opponentScore);
+  delta.stallsCommitted = clampInt(rawDelta["stallsCommitted"], opponentScore);
+  delta.stallsForced = clampInt(rawDelta["stallsForced"], myScore);
+
+  const entry: MatchHistoryEntry = {
+    playedAt: nowMs,
+    opponentName: `Bot (${difficulty})`,
+    myScore,
+    opponentScore,
+    won,
+    longestRally,
+    durationSeconds,
+    mode: "solo",
+    difficulty,
+  };
+  return { delta, entry };
+}
 
 export interface RunningServer {
   readonly server: Bun.Server<SocketData>;
@@ -137,6 +226,7 @@ export function startServer(config: ServerConfig): RunningServer {
 
   const rooms = new RoomManager(config.maxRooms, recordMatchStats);
   const createLimiter = new WindowLimiter(config.roomCreatesPerMinute, 60_000);
+  const soloMatchLimiter = new WindowLimiter(30, 60_000);
   const allowAnyOrigin = config.allowedOrigins.length === 0;
   const decoder = new TextDecoder();
 
@@ -392,7 +482,58 @@ export function startServer(config: ServerConfig): RunningServer {
           },
           stats: profile.stats,
           history: profile.history,
+          soloStats: profile.soloStats,
+          soloHistory: profile.soloHistory,
           providers,
+        });
+      }
+
+      if (request.method === "POST" && url.pathname === "/api/me/solo-match") {
+        if (!allowedOrigin(request)) {
+          return respond(request, { error: "Origin not allowed" }, 403);
+        }
+        const user = sessionUser(request);
+        if (!user) {
+          return respond(request, { error: "Sign in required" }, 401);
+        }
+        if (!soloMatchLimiter.allow(user.id, now)) {
+          return respond(request, { error: "Too many requests" }, 429);
+        }
+        let body: unknown;
+        try {
+          body = await request.json();
+        } catch {
+          return respond(request, { error: "Invalid JSON body" }, 400);
+        }
+        const parsed = parseSoloMatchPayload(body, Date.now());
+        if (!parsed) {
+          return respond(request, { error: "Invalid solo match payload" }, 400);
+        }
+        const updated = db.recordSoloMatch(
+          user.id,
+          parsed.delta,
+          parsed.entry,
+          Date.now(),
+        );
+        return respond(request, updated, 201);
+      }
+
+      if (
+        request.method === "DELETE" &&
+        url.pathname === "/api/me/solo-stats"
+      ) {
+        if (!allowedOrigin(request)) {
+          return respond(request, { error: "Origin not allowed" }, 403);
+        }
+        const user = sessionUser(request);
+        if (!user) {
+          return respond(request, { error: "Sign in required" }, 401);
+        }
+        db.clearSoloStats(user.id);
+        return respond(request, {
+          ok: true,
+          soloStats: createEmptyStats(),
+          soloHistory: [],
         });
       }
 
@@ -674,6 +815,7 @@ export function startServer(config: ServerConfig): RunningServer {
     rooms.tickAll(now);
     if (now - lastSweep > 60_000) {
       createLimiter.sweep(now);
+      soloMatchLimiter.sweep(now);
       oauth.sweep(Date.now());
       db.pruneExpiredSessions(Date.now());
       lastSweep = now;

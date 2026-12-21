@@ -1,0 +1,224 @@
+/* Profile / stats modal — lazy-loaded when the player opens it. */
+
+.profile-sheet:modal {
+  align-items: center;
+  padding: clamp(1rem, 4vh, 3rem) var(--gutter);
+}
+
+.profile-panel {
+  width: min(52rem, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.profile-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 1rem;
+}
+
+.profile-title {
+  margin: 0;
+  font-size: clamp(2.75rem, 7vw, 4.5rem);
+  font-weight: 900;
+  line-height: 0.9;
+}
+
+.tablist {
+  display: flex;
+  gap: 1.5rem;
+  border-bottom: 2px solid rgb(27 36 68 / 0.16);
+}
+
+.tab-btn {
+  position: relative;
+  padding: 0.3rem 0 0.45rem;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  font-size: 1.5rem;
+  font-weight: 800;
+  color: var(--navy-soft);
+}
+
+.tab-btn[aria-selected="true"] {
+  color: var(--navy);
+}
+
+.tab-btn[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -2px;
+  border-block-end: 4px solid var(--pink);
+}
+
+.profile-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  padding-top: 0.25rem;
+}
+
+.signin-box {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  align-items: flex-start;
+}
+
+.provider-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.25rem;
+}
+
+.provider-link {
+  display: inline-block;
+  padding: 0.3rem 0.9rem 0.35rem;
+  background: var(--navy);
+  color: var(--paper);
+  font-size: 1.375rem;
+  font-weight: 800;
+  text-decoration: none;
+  box-shadow: 4px 4px 0 var(--yellow);
+  transition: translate 120ms var(--ease-out);
+}
+
+.provider-link:hover {
+  translate: -2px -2px;
+}
+
+.account-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.75rem 1.5rem;
+}
+
+.account-bar .field {
+  min-width: 14rem;
+}
+
+.stats-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.stat-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.stat-heading {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--navy-soft);
+}
+
+.stat-grid {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr));
+  gap: 0.65rem 1rem;
+}
+
+.stat {
+  display: flex;
+  flex-direction: column-reverse;
+  padding: 0.45rem 0.65rem;
+  border-left: 3px solid rgb(27 36 68 / 0.18);
+  background: rgb(255 255 255 / 0.45);
+}
+
+.stat dt {
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--navy-soft);
+}
+
+.stat dd {
+  margin: 0;
+  font-size: 1.85rem;
+  font-weight: 900;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.history-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.history-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.4rem 0.85rem;
+  padding: 0.35rem 0.65rem;
+  border-left: 4px solid var(--blue);
+  background: rgb(255 255 255 / 0.45);
+  font-size: 1.15rem;
+  font-weight: 700;
+}
+
+.history-item.won {
+  border-left-color: var(--pink);
+}
+
+.history-result {
+  font-weight: 900;
+  width: 1.2rem;
+}
+
+.history-score {
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+}
+
+.history-meta {
+  margin-left: auto;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--navy-soft);
+}
+
+.muted-note,
+.legal-inline {
+  margin: 0;
+  color: var(--navy-soft);
+  font-size: 1.0625rem;
+}
+
+.legal-inline a {
+  color: var(--navy);
+  font-weight: 700;
+}
+
+.danger-zone {
+  padding-top: 0.75rem;
+  border-top: 2px solid rgb(27 36 68 / 0.12);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem 1.25rem;
+}
+
+.danger-link {
+  color: var(--pink-ink);
+}
+
+.danger-confirm {
+  font-weight: 700;
+  color: var(--navy);
+}

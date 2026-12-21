@@ -1,4 +1,5 @@
 ---
+import { APP_VERSION } from "@cursor-volley/game/sim";
 import VolleyGame from "../components/VolleyGame.tsx";
 import BaseLayout from "../layouts/BaseLayout.astro";
 
@@ -6,11 +7,34 @@ const serverUrl =
   process.env["PUBLIC_SERVER_URL"] ??
   process.env["SERVER_URL"] ??
   "http://localhost:3001";
+
+function resolveGitSha(): string {
+  const fromEnv = process.env["APP_GIT_SHA"]?.trim();
+  if (fromEnv && fromEnv !== "dev") return fromEnv.slice(0, 7);
+  try {
+    const out = Bun.spawnSync(["git", "rev-parse", "--short", "HEAD"]);
+    if (out.exitCode === 0) {
+      const sha = out.stdout.toString().trim();
+      if (sha) return sha.slice(0, 7);
+    }
+  } catch {
+    // Fallback when running without git (e.g. local container build without arg).
+  }
+  return fromEnv || "dev";
+}
+
+const gitSha = resolveGitSha();
 ---
 
 <BaseLayout
   title="Cursor volley"
   description="Two-dimensional volleyball where your cursor is the hand. Play a bot, or send a friend a link."
 >
-  <VolleyGame client:load initialDifficulty="normal" serverUrl={serverUrl} />
+  <VolleyGame
+    client:load
+    initialDifficulty="normal"
+    serverUrl={serverUrl}
+    version={APP_VERSION}
+    gitSha={gitSha}
+  />
 </BaseLayout>

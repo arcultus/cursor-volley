@@ -1,0 +1,51 @@
+/* Privacy and Terms pages. */
+
+.legal-page {
+  width: 100%;
+  padding: clamp(1.5rem, 5vh, 3.5rem) var(--gutter) 4rem;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1.25rem;
+}
+
+.legal-page > * {
+  max-width: 44rem;
+}
+
+.legal-title {
+  margin: 0;
+  font-size: clamp(3.5rem, 10vw, 6.5rem);
+  font-weight: 900;
+  line-height: 0.88;
+}
+
+.legal-section h2 {
+  margin: 0 0 0.35rem;
+  font-size: 1.75rem;
+  font-weight: 900;
+}
+
+.legal-section p,
+.legal-section ul {
+  margin: 0 0 0.5rem;
+  font-size: 1.25rem;
+  line-height: 1.35;
+}
+
+.legal-section ul {
+  padding-left: 1.3rem;
+}
+
+.legal-section a,
+.legal-footer a {
+  color: var(--navy);
+  font-weight: 800;
+  text-decoration-color: var(--pink);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.2em;
+}
+
+.legal-footer {
+  margin: 0.5rem 0 0;
+}

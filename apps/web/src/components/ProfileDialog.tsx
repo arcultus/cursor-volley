@@ -2,6 +2,7 @@ import type { MatchHistoryEntry, PlayerStats } from "@cursor-volley/game";
 import { createEffect, createSignal, For, Show } from "solid-js";
 import { authLoginUrl } from "../game/account.ts";
 import type { AccountUser, OAuthProviderId } from "../game/account.ts";
+import "../styles/profile.css";
 
 export interface ProfileDialogProps {
   open: boolean;
@@ -16,7 +17,7 @@ export interface ProfileDialogProps {
   onRename: (nextName: string) => Promise<void>;
   onLogout: () => Promise<void>;
   onDeleteAccount: () => Promise<void>;
-  onClearSoloStats: () => void;
+  onClearSoloStats: () => void | Promise<void>;
 }
 
 const PROVIDER_LABELS: Record<OAuthProviderId, string> = {
@@ -516,7 +517,9 @@ export default function ProfileDialog(props: ProfileDialogProps) {
         >
           <div class="profile-body">
             <p class="muted-note">
-              Saved locally in this browser, separate from online stats.
+              {props.user
+                ? "Saved to your account, separate from online stats."
+                : "Saved locally in this browser, separate from online stats."}
             </p>
             <StatsBreakdown
               stats={props.soloStats}
@@ -527,9 +530,9 @@ export default function ProfileDialog(props: ProfileDialogProps) {
                 <button
                   type="button"
                   class="action quiet"
-                  onClick={() => props.onClearSoloStats()}
+                  onClick={() => void props.onClearSoloStats()}
                 >
-                  Reset local solo stats
+                  {props.user ? "Reset solo stats" : "Reset local solo stats"}
                 </button>
               </div>
             </Show>

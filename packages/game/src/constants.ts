@@ -1,3 +1,5 @@
+export const APP_VERSION = "0.4.0";
+
 export const WORLD_W = 1280;
 export const WORLD_H = 720;
 export const FLOOR_Y = 610;
@@ -79,36 +81,36 @@ export interface DifficultyConfig {
 export const DIFFICULTIES: Record<DifficultyKey, DifficultyConfig> = {
   easy: {
     label: "Easy",
-    maxSpeed: 560,
-    accel: 12,
-    reactionDelay: 0.19,
-    predNoise: 36,
-    spikeChance: 0.2,
-    swingPower: 0.84,
-    serveSpeed: 0.85,
-    powerChance: 0.02,
+    maxSpeed: 600,
+    accel: 13,
+    reactionDelay: 0.175,
+    predNoise: 32,
+    spikeChance: 0.25,
+    swingPower: 0.88,
+    serveSpeed: 0.88,
+    powerChance: 0.03,
   },
   normal: {
     label: "Normal",
-    maxSpeed: 760,
-    accel: 16,
-    reactionDelay: 0.115,
-    predNoise: 20,
-    spikeChance: 0.42,
-    swingPower: 0.96,
-    serveSpeed: 0.95,
-    powerChance: 0.08,
+    maxSpeed: 885,
+    accel: 19,
+    reactionDelay: 0.082,
+    predNoise: 14,
+    spikeChance: 0.6,
+    swingPower: 1.1,
+    serveSpeed: 1.0,
+    powerChance: 0.16,
   },
   hard: {
     label: "Hard",
-    maxSpeed: 1060,
-    accel: 23,
-    reactionDelay: 0.045,
-    predNoise: 8,
-    spikeChance: 0.78,
-    swingPower: 1.18,
-    serveSpeed: 1.08,
-    powerChance: 0.28,
+    maxSpeed: 1200,
+    accel: 27,
+    reactionDelay: 0.03,
+    predNoise: 5,
+    spikeChance: 0.86,
+    swingPower: 1.32,
+    serveSpeed: 1.14,
+    powerChance: 0.38,
   },
 };
 

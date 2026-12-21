@@ -19,6 +19,8 @@ export interface UserProfile {
   readonly user: UserRecord;
   readonly stats: PlayerStats;
   readonly history: readonly MatchHistoryEntry[];
+  readonly soloStats: PlayerStats;
+  readonly soloHistory: readonly MatchHistoryEntry[];
 }
 
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -72,6 +74,18 @@ interface MatchRow {
   id: number;
   played_at: number;
   opponent_name: string;
+  my_score: number;
+  opponent_score: number;
+  won: number;
+  longest_rally: number;
+  duration_seconds: number;
+}
+
+interface SoloMatchRow {
+  id: number;
+  played_at: number;
+  opponent_name: string;
+  difficulty: string;
   my_score: number;
   opponent_score: number;
   won: number;
@@ -153,6 +167,30 @@ export class AppDatabase {
     `);
     this.db.run(`
       CREATE INDEX IF NOT EXISTS idx_matches_user_time ON matches(user_id, played_at DESC)
+    `);
+    this.db.run(`
+      CREATE TABLE IF NOT EXISTS user_solo_stats (
+        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        stats_json TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      )
+    `);
+    this.db.run(`
+      CREATE TABLE IF NOT EXISTS solo_matches (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        played_at INTEGER NOT NULL,
+        opponent_name TEXT NOT NULL,
+        difficulty TEXT NOT NULL,
+        my_score INTEGER NOT NULL,
+        opponent_score INTEGER NOT NULL,
+        won INTEGER NOT NULL,
+        longest_rally INTEGER NOT NULL,
+        duration_seconds INTEGER NOT NULL
+      )
+    `);
+    this.db.run(`
+      CREATE INDEX IF NOT EXISTS idx_solo_matches_user_time ON solo_matches(user_id, played_at DESC)
     `);
     this.db.run(`
       CREATE TABLE IF NOT EXISTS banned_ips (
@@ -274,11 +312,100 @@ export class AppDatabase {
       mode: "online",
     }));
 
+    const soloStatsRow = this.db
+      .query<StatsRow, [string]>(
+        "SELECT stats_json FROM user_solo_stats WHERE user_id = ?",
+      )
+      .get(userId);
+    const soloMatchRows = this.db
+      .query<SoloMatchRow, [string, number]>(
+        `SELECT id, played_at, opponent_name, difficulty, my_score, opponent_score, won, longest_rally, duration_seconds
+         FROM solo_matches
+         WHERE user_id = ?
+         ORDER BY played_at DESC, id DESC
+         LIMIT ?`,
+      )
+      .all(userId, MAX_HISTORY_ROWS);
+
+    const soloHistory: MatchHistoryEntry[] = soloMatchRows.map((m) => ({
+      id: m.id,
+      playedAt: m.played_at,
+      opponentName: m.opponent_name,
+      myScore: m.my_score,
+      opponentScore: m.opponent_score,
+      won: m.won !== 0,
+      longestRally: m.longest_rally,
+      durationSeconds: m.duration_seconds,
+      mode: "solo",
+      difficulty: m.difficulty,
+    }));
+
     return {
       user: toUserRecord(userRow),
       stats: parseStatsJson(statsRow?.stats_json),
       history,
+      soloStats: parseStatsJson(soloStatsRow?.stats_json),
+      soloHistory,
     };
+  }
+
+  recordSoloMatch(
+    userId: string,
+    delta: Readonly<PlayerStats>,
+    entry: MatchHistoryEntry,
+    nowMs = Date.now(),
+  ): { soloStats: PlayerStats; soloHistory: readonly MatchHistoryEntry[] } {
+    const diff =
+      entry.difficulty === "easy" ||
+      entry.difficulty === "normal" ||
+      entry.difficulty === "hard"
+        ? entry.difficulty
+        : "normal";
+    let merged = createEmptyStats();
+    const tx = this.db.transaction(() => {
+      const statsRow = this.db
+        .query<StatsRow, [string]>(
+          "SELECT stats_json FROM user_solo_stats WHERE user_id = ?",
+        )
+        .get(userId);
+      const current = parseStatsJson(statsRow?.stats_json);
+      merged = mergePlayerStats(current, delta);
+      this.db.run(
+        `INSERT INTO user_solo_stats (user_id, stats_json, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET stats_json = excluded.stats_json, updated_at = excluded.updated_at`,
+        [userId, JSON.stringify(merged), nowMs],
+      );
+      this.db.run(
+        `INSERT INTO solo_matches (user_id, played_at, opponent_name, difficulty, my_score, opponent_score, won, longest_rally, duration_seconds)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          userId,
+          entry.playedAt,
+          sanitizePlayerName(entry.opponentName, `Bot (${diff})`),
+          diff,
+          entry.myScore,
+          entry.opponentScore,
+          entry.won ? 1 : 0,
+          entry.longestRally,
+          entry.durationSeconds,
+        ],
+      );
+    });
+    tx();
+    const profile = this.getUserProfile(userId);
+    return {
+      soloStats: profile?.soloStats ?? merged,
+      soloHistory: profile?.soloHistory ?? [],
+    };
+  }
+
+  clearSoloStats(userId: string): void {
+    const tx = this.db.transaction(() => {
+      this.db.run("DELETE FROM user_solo_stats WHERE user_id = ?", [userId]);
+      this.db.run("DELETE FROM solo_matches WHERE user_id = ?", [userId]);
+    });
+    tx();
   }
 
   recordOnlineMatch(

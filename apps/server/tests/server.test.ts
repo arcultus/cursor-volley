@@ -394,6 +394,71 @@ describe("server", () => {
       won: true,
     });
 
+    // Record a solo vs bot match via API and confirm it persists separately in SQLite.
+    const soloPost = await fetch(`${http}/api/me/solo-match`, {
+      method: "POST",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({
+        delta: {
+          ...createEmptyStats(),
+          matchesPlayed: 1,
+          wins: 1,
+          powerHits: 3,
+          powerDashes: 4,
+          normalHits: 12,
+        },
+        entry: {
+          playedAt: Date.now(),
+          opponentName: "Bot (normal)",
+          myScore: 11,
+          opponentScore: 5,
+          won: true,
+          longestRally: 6,
+          durationSeconds: 42,
+          mode: "solo",
+          difficulty: "normal",
+        },
+      }),
+    });
+    expect(soloPost.status).toBe(201);
+    const afterSoloRes = await fetch(`${http}/api/me`, {
+      headers: { cookie },
+    });
+    const afterSolo = (await afterSoloRes.json()) as {
+      stats: { wins: number };
+      soloStats: { wins: number; powerHits: number };
+      soloHistory: Array<{
+        opponentName: string;
+        mode: string;
+        difficulty?: string;
+      }>;
+    };
+    expect(afterSolo.stats.wins).toBe(1);
+    expect(afterSolo.soloStats.wins).toBe(1);
+    expect(afterSolo.soloStats.powerHits).toBe(3);
+    expect(afterSolo.soloHistory[0]).toMatchObject({
+      opponentName: "Bot (normal)",
+      mode: "solo",
+      difficulty: "normal",
+    });
+
+    // Clearing solo stats leaves online stats untouched.
+    const clearSoloRes = await fetch(`${http}/api/me/solo-stats`, {
+      method: "DELETE",
+      headers: { cookie },
+    });
+    expect(clearSoloRes.status).toBe(200);
+    const afterClear = (await (
+      await fetch(`${http}/api/me`, { headers: { cookie } })
+    ).json()) as {
+      stats: { wins: number };
+      soloStats: { wins: number };
+      soloHistory: unknown[];
+    };
+    expect(afterClear.stats.wins).toBe(1);
+    expect(afterClear.soloStats.wins).toBe(0);
+    expect(afterClear.soloHistory).toHaveLength(0);
+
     // Delete account wipes user, session, stats, and history.
     const delRes = await fetch(`${http}/api/me`, {
       method: "DELETE",

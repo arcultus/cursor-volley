@@ -108,3 +108,38 @@ export function startDash(
   striker.powerCooldown = POWER_COOLDOWN_TICKS;
   emit?.({ kind: "dash", side, x: striker.x, y: striker.y, dx, dy });
 }
+
+/** Positions the renderer interpolates between ticks. */
+export interface Pose {
+  ballX: number;
+  ballY: number;
+  ballAngle: number;
+  leftX: number;
+  leftY: number;
+  rightX: number;
+  rightY: number;
+}
+
+export function emptyPose(): Pose {
+  return {
+    ballX: 0,
+    ballY: 0,
+    ballAngle: 0,
+    leftX: 0,
+    leftY: 0,
+    rightX: 0,
+    rightY: 0,
+  };
+}
+
+export function capturePose(state: SimState, out: Pose = emptyPose()): Pose {
+  const pose = out;
+  pose.ballX = state.ball.x;
+  pose.ballY = state.ball.y;
+  pose.ballAngle = state.ball.angle;
+  pose.leftX = state.strikers.left.x;
+  pose.leftY = state.strikers.left.y;
+  pose.rightX = state.strikers.right.x;
+  pose.rightY = state.strikers.right.y;
+  return pose;
+}

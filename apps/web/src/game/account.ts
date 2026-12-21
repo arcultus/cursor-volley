@@ -1,6 +1,6 @@
-import { createEmptyStats } from "@cursor-volley/game";
-import type { MatchHistoryEntry, PlayerStats } from "@cursor-volley/game";
-import { normalizeServerUrl } from "./transport.ts";
+import { createEmptyStats } from "@cursor-volley/game/sim";
+import type { MatchHistoryEntry, PlayerStats } from "@cursor-volley/game/sim";
+import { normalizeServerUrl } from "./serverUrl.ts";
 
 export type OAuthProviderId = "discord" | "google" | "github";
 
@@ -15,6 +15,8 @@ export interface MePayload {
   readonly user: AccountUser | null;
   readonly stats: PlayerStats | null;
   readonly history: readonly MatchHistoryEntry[];
+  readonly soloStats: PlayerStats | null;
+  readonly soloHistory: readonly MatchHistoryEntry[];
   readonly providers: readonly OAuthProviderId[];
 }
 
@@ -46,6 +48,19 @@ function parseUser(v: unknown): AccountUser | null {
   return { id, provider, displayName, createdAt };
 }
 
+function parseStats(v: unknown): PlayerStats {
+  const raw = asRecord(v);
+  // UNSAFE-CAST(json): merged over full default PlayerStats below.
+  return raw
+    ? { ...createEmptyStats(), ...(raw as Partial<PlayerStats>) }
+    : createEmptyStats();
+}
+
+function parseHistory(v: unknown): MatchHistoryEntry[] {
+  // UNSAFE-CAST(json): validated array of server-authored match records.
+  return Array.isArray(v) ? (v as MatchHistoryEntry[]) : [];
+}
+
 export function authLoginUrl(
   serverUrl: string,
   provider: OAuthProviderId,
@@ -58,33 +73,82 @@ export async function fetchMe(
   serverUrl: string,
   fetcher: typeof fetch = fetch,
 ): Promise<MePayload> {
+  const empty: MePayload = {
+    user: null,
+    stats: null,
+    history: [],
+    soloStats: null,
+    soloHistory: [],
+    providers: [],
+  };
   try {
     const { httpBase } = normalizeServerUrl(serverUrl);
     const res = await fetcher(`${httpBase}/api/me`, {
       credentials: "include",
     });
-    if (!res.ok) {
-      return { user: null, stats: null, history: [], providers: [] };
-    }
+    if (!res.ok) return empty;
     const o = asRecord(await res.json());
-    if (!o) return { user: null, stats: null, history: [], providers: [] };
+    if (!o) return empty;
     const providers = Array.isArray(o["providers"])
       ? o["providers"].filter(isProvider)
       : [];
     const user = parseUser(o["user"]);
-    if (!user) return { user: null, stats: null, history: [], providers };
-    const rawStats = asRecord(o["stats"]);
-    // UNSAFE-CAST(json): merged over full default PlayerStats below.
-    const stats: PlayerStats = rawStats
-      ? { ...createEmptyStats(), ...(rawStats as Partial<PlayerStats>) }
-      : createEmptyStats();
-    // UNSAFE-CAST(json): validated array of server-authored match records.
-    const history = Array.isArray(o["history"])
-      ? (o["history"] as MatchHistoryEntry[])
-      : [];
-    return { user, stats, history, providers };
+    if (!user) return { ...empty, providers };
+    return {
+      user,
+      stats: parseStats(o["stats"]),
+      history: parseHistory(o["history"]),
+      soloStats: parseStats(o["soloStats"]),
+      soloHistory: parseHistory(o["soloHistory"]),
+      providers,
+    };
   } catch {
-    return { user: null, stats: null, history: [], providers: [] };
+    return empty;
+  }
+}
+
+export async function recordRemoteSoloMatch(
+  serverUrl: string,
+  delta: Readonly<PlayerStats>,
+  entry: MatchHistoryEntry,
+  fetcher: typeof fetch = fetch,
+): Promise<{
+  soloStats: PlayerStats;
+  soloHistory: readonly MatchHistoryEntry[];
+} | null> {
+  try {
+    const { httpBase } = normalizeServerUrl(serverUrl);
+    const res = await fetcher(`${httpBase}/api/me/solo-match`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ delta, entry }),
+    });
+    if (!res.ok) return null;
+    const o = asRecord(await res.json());
+    if (!o) return null;
+    return {
+      soloStats: parseStats(o["soloStats"]),
+      soloHistory: parseHistory(o["soloHistory"]),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function clearRemoteSoloStats(
+  serverUrl: string,
+  fetcher: typeof fetch = fetch,
+): Promise<boolean> {
+  try {
+    const { httpBase } = normalizeServerUrl(serverUrl);
+    const res = await fetcher(`${httpBase}/api/me/solo-stats`, {
+      method: "DELETE",
+      credentials: "include",
+    });
+    return res.ok;
+  } catch {
+    return false;
   }
 }
 
