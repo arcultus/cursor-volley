@@ -752,6 +752,13 @@ export function mountGame(
       power.key = true;
     } else if (e.code === "KeyM" && !e.repeat) {
       sound.toggleMute();
+    } else if (
+      e.code === "Escape" &&
+      mode === "online" &&
+      (connecting || screen === "waiting")
+    ) {
+      e.preventDefault();
+      leaveRoom();
     } else if ((e.code === "Escape" || e.code === "KeyP") && mode === "solo") {
       // Without this, the same Escape press that opens the pause dialog
       // also counts as the dialog's cancel action and closes it again.

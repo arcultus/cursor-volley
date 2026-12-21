@@ -245,6 +245,9 @@ function drawWaitingWall(
   ctx.fillStyle = INK.navy;
   ctx.globalAlpha = 0.28;
   ctx.fillText(banner.subtitle, oppCenterX, 344);
+  ctx.font = `700 24px ${DISPLAY_FONT}`;
+  ctx.globalAlpha = 0.22;
+  ctx.fillText("ESC TO LEAVE", oppCenterX, 386);
   ctx.restore();
 }
 
