@@ -4,13 +4,14 @@ import "../styles/global.css";
 interface Props {
   title: string;
   description: string;
+  scrollable?: boolean;
 }
 
-const { title, description } = Astro.props;
+const { title, description, scrollable = false } = Astro.props;
 ---
 
 <!doctype html>
-<html lang="en">
+<html lang="en" class={scrollable ? "scrollable" : undefined}>
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />

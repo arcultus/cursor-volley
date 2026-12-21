@@ -61,6 +61,14 @@ body {
   overscroll-behavior: none;
 }
 
+html.scrollable,
+html.scrollable body {
+  height: auto;
+  min-height: 100%;
+  overflow: auto;
+  overscroll-behavior: auto;
+}
+
 body {
   font-size: 1.1875rem;
   line-height: 1.35;
@@ -1018,13 +1026,16 @@ input {
 }
 
 .legal-page {
-  height: 100%;
-  overflow-y: auto;
+  width: 100%;
   padding: clamp(1.5rem, 5vh, 3.5rem) var(--gutter) 4rem;
-  max-width: 44rem;
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
   gap: 1.25rem;
+}
+
+.legal-page > * {
+  max-width: 44rem;
 }
 
 .legal-title {
