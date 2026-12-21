@@ -16,6 +16,7 @@ Run from the repo root:
 - `just docker-server` / `just docker-web` — build the server (`apps/server/Dockerfile`) and web (`apps/web/Dockerfile`) Docker images.
 - `just tunnel` — run server + web app behind `trycloudflare.com` quick tunnels and print a shareable link (`just tunnel-check` smoke-tests through the tunnels and exits).
 - `just dev-web` / `just dev-server` — run local dev servers.
+- `just bump <patch|minor|major|X.Y.Z>` — bump the version across all workspace `package.json` files and `APP_VERSION` (`just lint` checks they stay in sync).
 - `just ci` — everything CI runs (`lint`, `test`, `aot-check`).
 - `just e2e` — build the web app, then run browser end-to-end tests (`e2e/`, real server + headless Chromium via `playwright-core`). Set `E2E_SCREENSHOTS=<dir>` to save screenshots.
 

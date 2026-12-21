@@ -7,6 +7,7 @@ fmt: scripts-fmt
 [group('ts')]
 lint: scripts-lint
     bun install --frozen-lockfile --silent
+    bun scripts/ts/src/release/bump.ts --check
     bun fmt --check
     bun lint --max-warnings=0
     bun check -p packages/game
@@ -67,6 +68,11 @@ dev-web:
 [group('server')]
 dev-server:
     cd apps/server && bun run dev
+
+# Bump the version across all workspace package.json files and APP_VERSION (patch|minor|major|X.Y.Z)
+[group('ts')]
+bump version:
+    bun scripts/ts/src/release/bump.ts {{version}}
 
 # Everything CI runs
 [group('ts')]
