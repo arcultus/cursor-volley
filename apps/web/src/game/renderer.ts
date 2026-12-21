@@ -33,12 +33,6 @@ export interface Viewport {
   offsetY: number;
 }
 
-export interface WaitingBanner {
-  readonly title: string;
-  readonly subtitle: string;
-  readonly side: Side;
-}
-
 export interface RenderFrame {
   readonly sim: SimState;
   /** Interpolated, correction-smoothed positions. */
@@ -54,8 +48,8 @@ export interface RenderFrame {
   readonly showScores: boolean;
   /** Raw cursor in world space, when it is over the page. */
   readonly pointer: { readonly x: number; readonly y: number } | null;
-  /** Waiting-room warmup banner painted onto the wall behind the court. */
-  readonly waitingBanner?: WaitingBanner | null;
+  /** Which side is practicing solo in the waiting-room warmup (null outside warmup). */
+  readonly practiceSide?: Side | null;
 }
 
 interface Textures {
@@ -102,8 +96,6 @@ export class Renderer {
     ctx.scale(view.scale, view.scale);
 
     drawWall(ctx, frame);
-    if (frame.waitingBanner)
-      drawWaitingWall(ctx, frame.waitingBanner, frame.time);
     if (frame.showScores) drawScores(ctx, frame);
     drawRally(ctx, frame);
     drawReferee(ctx, frame.referee);
@@ -112,20 +104,20 @@ export class Renderer {
     if (frame.showScores) drawPossessionClock(ctx, frame);
     drawBallShadow(ctx, frame.pose.ballX, frame.pose.ballY);
     drawBallTrail(ctx, frame.effects);
-    if (!frame.waitingBanner || frame.waitingBanner.side === "right") {
+    if (!frame.practiceSide || frame.practiceSide === "right") {
       drawStrikerTrail(ctx, frame.effects, "right");
     }
-    if (!frame.waitingBanner || frame.waitingBanner.side === "left") {
+    if (!frame.practiceSide || frame.practiceSide === "left") {
       drawStrikerTrail(ctx, frame.effects, "left");
     }
-    if (frame.waitingBanner) drawPracticeBarrier(ctx, frame.sim);
+    if (frame.practiceSide) drawPracticeBarrier(ctx, frame.sim);
     drawNet(ctx, frame.sim);
     drawServeRing(ctx, frame);
     drawBall(ctx, frame);
-    if (!frame.waitingBanner || frame.waitingBanner.side === "right") {
+    if (!frame.practiceSide || frame.practiceSide === "right") {
       drawStriker(ctx, frame, "right");
     }
-    if (!frame.waitingBanner || frame.waitingBanner.side === "left") {
+    if (!frame.practiceSide || frame.practiceSide === "left") {
       drawStriker(ctx, frame, "left");
     }
     drawClampHint(ctx, frame);
@@ -220,35 +212,6 @@ function drawWall(ctx: CanvasRenderingContext2D, frame: RenderFrame): void {
     ctx.fillStyle = grad;
     ctx.fillRect(side === "left" ? x : x - 46, 0, 46, FLOOR_Y);
   }
-}
-
-function drawWaitingWall(
-  ctx: CanvasRenderingContext2D,
-  banner: WaitingBanner,
-  time: number,
-): void {
-  const dots = ".".repeat((Math.floor(time * 2) % 3) + 1);
-  // Print softly on the gym wall behind the empty opponent half (and subtle
-  // prompt on our half) so it stays completely out of the way of juggling.
-  const oppCenterX = banner.side === "left" ? NET_X * 1.5 : NET_X * 0.5;
-  ctx.save();
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.font = `900 72px ${DISPLAY_FONT}`;
-  const headline = `${banner.title}${dots}`;
-  ctx.fillStyle = "#FBE6A6";
-  ctx.fillText(headline, oppCenterX + 4, 284);
-  ctx.fillStyle = banner.side === "left" ? "#C6D2EF" : "#F8C3DC";
-  ctx.fillText(headline, oppCenterX, 280);
-
-  ctx.font = `800 32px ${DISPLAY_FONT}`;
-  ctx.fillStyle = INK.navy;
-  ctx.globalAlpha = 0.28;
-  ctx.fillText(banner.subtitle, oppCenterX, 344);
-  ctx.font = `700 24px ${DISPLAY_FONT}`;
-  ctx.globalAlpha = 0.22;
-  ctx.fillText("ESC TO LEAVE", oppCenterX, 386);
-  ctx.restore();
 }
 
 function drawPracticeBarrier(

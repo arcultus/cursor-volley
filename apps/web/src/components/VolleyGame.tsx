@@ -34,6 +34,7 @@ const LEVELS: readonly { key: DifficultyKey; label: string }[] = [
 ];
 
 const NAME_KEY = "cursor-volley:name";
+const REPO_URL = "https://github.com/arcultus/cursor-volley";
 
 export interface VolleyGameProps {
   initialDifficulty: DifficultyKey;
@@ -71,6 +72,28 @@ function openModalOnMount(el: HTMLDialogElement): void {
   });
 }
 
+function legacyCopyText(text: string): boolean {
+  const previousFocus =
+    document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null;
+  const field = document.createElement("textarea");
+  field.value = text;
+  field.setAttribute("readonly", "");
+  field.style.cssText =
+    "position:fixed;inset-block-start:0;inset-inline-start:0;opacity:0;pointer-events:none";
+  document.body.append(field);
+  field.select();
+  try {
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    field.remove();
+    previousFocus?.focus({ preventScroll: true });
+  }
+}
+
 export default function VolleyGame(props: VolleyGameProps) {
   let canvasEl: HTMLCanvasElement | undefined;
   let inviteDialog: HTMLDialogElement | undefined;
@@ -78,6 +101,7 @@ export default function VolleyGame(props: VolleyGameProps) {
   let inviteAccepted = false;
   let controller: GameController | null = null;
   let copiedTimer: number | null = null;
+  let lastCopyAnnouncement = "";
   let lobbyTimer: number | null = null;
   let activeServerUrl = props.serverUrl;
 
@@ -87,7 +111,10 @@ export default function VolleyGame(props: VolleyGameProps) {
   const [friendOpen, setFriendOpen] = createSignal(false);
   const [nameDraft, setNameDraft] = createSignal("");
   const [codeDraft, setCodeDraft] = createSignal("");
-  const [copied, setCopied] = createSignal(false);
+  const [copyStatus, setCopyStatus] = createSignal<
+    "idle" | "copied" | "failed"
+  >("idle");
+  const [copyMessage, setCopyMessage] = createSignal("");
   /** Room code from an invite link, while its join sheet is up. */
   const [invite, setInvite] = createSignal<string | null>(null);
   const [profileOpen, setProfileOpen] = createSignal(false);
@@ -313,20 +340,44 @@ export default function VolleyGame(props: VolleyGameProps) {
     setFriendOpen(true);
   };
 
+  const resetCopyStatus = () => {
+    if (copiedTimer !== null) {
+      window.clearTimeout(copiedTimer);
+      copiedTimer = null;
+    }
+    setCopyStatus("idle");
+    setCopyMessage("");
+  };
+
+  const reportCopy = (ok: boolean) => {
+    if (copiedTimer !== null) window.clearTimeout(copiedTimer);
+    let message = ok ? "Copied" : "Copy failed";
+    if (message === lastCopyAnnouncement) message += "\u00A0";
+    lastCopyAnnouncement = message;
+    setCopyStatus(ok ? "copied" : "failed");
+    setCopyMessage(message);
+    copiedTimer = window.setTimeout(() => {
+      copiedTimer = null;
+      setCopyStatus("idle");
+      setCopyMessage("");
+    }, 2200);
+  };
+
   const copyInvite = async () => {
     const code = hud().roomCode;
     if (!code) return;
     const url = new URL(window.location.href);
     url.search = "";
     url.searchParams.set("room", code);
+    const link = url.toString();
+    let ok: boolean;
     try {
-      await navigator.clipboard.writeText(url.toString());
-      setCopied(true);
-      if (copiedTimer !== null) window.clearTimeout(copiedTimer);
-      copiedTimer = window.setTimeout(() => setCopied(false), 2200);
+      await navigator.clipboard.writeText(link);
+      ok = true;
     } catch {
-      // Clipboard blocked: the code is on screen to read out instead.
+      ok = legacyCopyText(link);
     }
+    reportCopy(ok);
   };
 
   const openProfile = () => {
@@ -556,36 +607,25 @@ export default function VolleyGame(props: VolleyGameProps) {
               <a href="/terms">Terms</a>
             </span>
             <span>Press M to mute and Esc to pause.</span>
+            <a
+              href={REPO_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              class="footnote-license"
+            >
+              Licensed under Apache 2.0
+            </a>
           </footer>
         </main>
       </Show>
 
       <Show when={hud().screen === "waiting"}>
         <header class="hud hud-waiting">
-          <div class="waiting-status">
-            <span class="waiting">
-              {hud().isPublicRoom
-                ? "Quick match · waiting for opponent"
-                : "Waiting for an opponent"}
+          <p class="matchup">
+            <span class="waiting-mode">
+              {hud().isPublicRoom ? "Quick match" : "Private room"}
             </span>
-            <Show when={!hud().isPublicRoom && hud().roomCode}>
-              <span class="hud-code-wrap">
-                <span class="hud-code" data-testid="room-code">
-                  {hud().roomCode}
-                </span>
-                <button
-                  type="button"
-                  class="hud-button"
-                  onClick={() => void copyInvite()}
-                >
-                  Copy invite link
-                </button>
-                <span class="copied" role="status">
-                  {copied() ? "Copied" : ""}
-                </span>
-              </span>
-            </Show>
-          </div>
+          </p>
           <div class="hud-actions">
             <Show when={hud().pingMs !== null}>
               <span class="ping" title="Round trip to the server">
@@ -603,12 +643,90 @@ export default function VolleyGame(props: VolleyGameProps) {
             <button
               type="button"
               class="hud-button"
-              onClick={() => controller?.leaveRoom()}
+              onClick={() => {
+                resetCopyStatus();
+                controller?.leaveRoom();
+              }}
             >
               Leave
             </button>
           </div>
         </header>
+
+        <section
+          class={[
+            "waiting-panel",
+            hud().local === "left" ? "side-right" : "side-left",
+          ]}
+          aria-labelledby="waiting-heading"
+        >
+          <h2 id="waiting-heading" class="waiting-heading waiting">
+            {hud().isPublicRoom
+              ? "Finding an opponent"
+              : "Waiting for an opponent"}
+          </h2>
+          <Show when={hud().roomCode}>
+            {(code) => (
+              <>
+                <p class="waiting-code" data-testid="room-code">
+                  {code()}
+                </p>
+                <div class="copy-wrap">
+                  <button
+                    type="button"
+                    class="copy-link-btn"
+                    data-testid="copy-invite"
+                    data-copied={copyStatus() === "copied" ? "" : undefined}
+                    data-failed={copyStatus() === "failed" ? "" : undefined}
+                    onClick={() => void copyInvite()}
+                  >
+                    <svg
+                      class="copy-icon"
+                      viewBox="0 0 20 20"
+                      width="18"
+                      height="18"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2.2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      aria-hidden="true"
+                    >
+                      <Show
+                        when={copyStatus() === "copied"}
+                        fallback={
+                          <>
+                            <rect x="7" y="7" width="10" height="10" rx="1.5" />
+                            <path d="M5 13H4a1.5 1.5 0 0 1-1.5-1.5V4A1.5 1.5 0 0 1 4 2.5h7.5A1.5 1.5 0 0 1 13 4v1" />
+                          </>
+                        }
+                      >
+                        <path d="M4 10.5 8.2 14.7 16.5 6" />
+                      </Show>
+                    </svg>
+                    <span>Copy invite link</span>
+                  </button>
+                  <span
+                    class={{
+                      "copy-status": true,
+                      visible: copyStatus() !== "idle",
+                      failed: copyStatus() === "failed",
+                    }}
+                    role="status"
+                  >
+                    {copyMessage()}
+                  </span>
+                </div>
+              </>
+            )}
+          </Show>
+          <p class="waiting-note">
+            {hud().isPublicRoom
+              ? "Practice on your side, or send the link to invite a friend."
+              : "Send the link to a friend. Practice on your side while they join."}
+          </p>
+          <p class="waiting-hint">Press Esc to leave.</p>
+        </section>
       </Show>
 
       <Show

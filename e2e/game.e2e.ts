@@ -190,6 +190,19 @@ describe.skipIf(!chrome)("cursor volley in a browser", () => {
     await codeEl.waitFor({ timeout: 5000 });
     const code = ((await codeEl.textContent()) ?? "").trim();
     expect(code).toMatch(/^[A-Z0-9]{4,12}$/);
+    const copyBtn = host.page.locator("[data-testid=copy-invite]");
+    await expect(copyBtn.isVisible()).resolves.toBe(true);
+    await host.page
+      .context()
+      .grantPermissions(["clipboard-read", "clipboard-write"]);
+    await copyBtn.click();
+    await expect(
+      host.page.locator("[role=status]").textContent(),
+    ).resolves.toContain("Copied");
+    const copiedLink = await host.page.evaluate(() =>
+      navigator.clipboard.readText(),
+    );
+    expect(copiedLink).toBe(`${stack.webUrl}/?room=${code}`);
     await shot(host.page, "07-online-lobby");
 
     const guest = await openPage();
@@ -257,6 +270,31 @@ describe.skipIf(!chrome)("cursor volley in a browser", () => {
     await host.page.context().close();
     await guest.page.context().close();
   }, 55_000);
+
+  test("online: quick match waiting room also exposes copy invite link", async () => {
+    const { page, errors } = await openPage();
+    await page
+      .context()
+      .grantPermissions(["clipboard-read", "clipboard-write"]);
+    await page.locator("[data-testid=quick-match]").click();
+    const codeEl = page.locator("[data-testid=room-code]");
+    await codeEl.waitFor({ timeout: 5000 });
+    const code = ((await codeEl.textContent()) ?? "").trim();
+    expect(code).toMatch(/^[A-Z0-9]{4,12}$/);
+    const copyBtn = page.locator("[data-testid=copy-invite]");
+    await expect(copyBtn.isVisible()).resolves.toBe(true);
+    await copyBtn.click();
+    await expect(
+      page.locator("[role=status]").textContent(),
+    ).resolves.toContain("Copied");
+    const copiedLink = await page.evaluate(() =>
+      navigator.clipboard.readText(),
+    );
+    expect(copiedLink).toBe(`${stack.webUrl}/?room=${code}`);
+    await page.getByRole("button", { name: "Leave" }).click();
+    expect(errors).toEqual([]);
+    await page.context().close();
+  }, 20_000);
 
   test("online: a room that does not exist fails with a reason", async () => {
     const { page } = await openPage();
