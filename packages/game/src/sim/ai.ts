@@ -242,19 +242,26 @@ function pickServeStyle(cfg: DifficultyConfig): 0 | 1 | 2 | 3 | 4 {
 }
 
 /** Pick a varied target X on the opponent's half of the court. */
-function pickAimX(side: Side, opponentX: number): number {
+function pickAimX(
+  side: Side,
+  opponentX: number,
+  cfg: DifficultyConfig,
+): number {
   const isRight = side === "right";
-  const jitter = (Math.random() - 0.5) * 95;
-  if (Math.random() < 0.22) {
+  const jitter = (Math.random() - 0.5) * 110;
+  // Higher difficulties intentionally place shots away from the opponent more often;
+  // lower difficulties mostly return into general playable court areas.
+  const smartChance = clamp(cfg.spikeChance, 0.15, 0.78);
+  if (Math.random() > smartChance) {
     return isRight
-      ? clamp(120 + Math.random() * 430, 95, 560)
-      : clamp(730 + Math.random() * 430, 720, 1185);
+      ? clamp(150 + Math.random() * 380, 105, 550)
+      : clamp(750 + Math.random() * 380, 730, 1175);
   }
   if (isRight) {
-    const base = opponentX < 350 ? 520 : 140;
+    const base = opponentX < 350 ? 510 : 150;
     return clamp(base + jitter, 95, 560);
   }
-  const base = opponentX > 930 ? 760 : 1140;
+  const base = opponentX > 930 ? 770 : 1130;
   return clamp(base + jitter, 720, 1185);
 }
 
@@ -287,9 +294,9 @@ function refreshShotPlan(
     }
     const deepSelfSet = Math.abs(ball.x - NET_X) > 360;
     ai.wantSpike =
-      !deepSelfSet && Math.random() < Math.min(0.96, cfg.spikeChance + 0.18);
+      !deepSelfSet && Math.random() < Math.min(0.9, cfg.spikeChance + 0.1);
     ai.wantSet = false;
-    ai.aimX = pickAimX(side, oppX);
+    ai.aimX = pickAimX(side, oppX, cfg);
     ai.noiseX = (Math.random() - 0.5) * 2 * cfg.predNoise * 0.6;
     ai.noiseY = (Math.random() - 0.5) * 2 * cfg.predNoise * 0.45;
     ai.thinkTimer = Math.min(ai.thinkTimer, 0.045);
@@ -313,7 +320,7 @@ function refreshShotPlan(
   ai.noiseY = (Math.random() - 0.5) * 2 * cfg.predNoise * 0.7 * speedNoise;
   ai.wantSpike = Math.random() < cfg.spikeChance;
   ai.wantSet = Math.random() < 0.22;
-  ai.aimX = pickAimX(side, oppX);
+  ai.aimX = pickAimX(side, oppX, cfg);
 }
 
 /**
@@ -804,7 +811,7 @@ export function updateAIStriker(
             const dx = aimX - striker.x;
             const dy = aimY - striker.y;
             const len = Math.hypot(dx, dy) || 1;
-            const mag = clamp(980 * cfg.swingPower, 740, cfg.maxSpeed * 1.22);
+            const mag = clamp(980 * cfg.swingPower, 540, cfg.maxSpeed * 1.18);
             swingVx = (dx / len) * mag;
             swingVy = (dy / len) * mag;
             ai.targetX = aimX;
@@ -909,11 +916,12 @@ export function updateAIStriker(
   if (isServing) {
     if (ai.servePhase === 2) {
       const style = ai.serveStyle;
-      if (style === 1) maxSpd = clamp(cfg.maxSpeed * 1.05, 860, 1220);
-      else if (style === 2) maxSpd = clamp(cfg.maxSpeed * 0.95, 760, 1080);
-      else if (style === 3) maxSpd = clamp(cfg.maxSpeed * 0.56, 440, 560);
-      else if (style === 4) maxSpd = clamp(cfg.maxSpeed * 0.62, 460, 580);
-      else maxSpd = clamp(cfg.maxSpeed * 0.74, 540, 740);
+      const srv = cfg.serveSpeed;
+      if (style === 1) maxSpd = clamp(960 * srv, 840, 1180);
+      else if (style === 2) maxSpd = clamp(850 * srv, 740, 1040);
+      else if (style === 3) maxSpd = clamp(500 * srv, 440, 550);
+      else if (style === 4) maxSpd = clamp(520 * srv, 460, 580);
+      else maxSpd = clamp(640 * srv, 540, 720);
     } else {
       maxSpd = 400;
     }
