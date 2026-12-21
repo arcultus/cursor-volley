@@ -1,4 +1,4 @@
-export const APP_VERSION = "0.4.0";
+export const APP_VERSION = "0.4.1";
 
 export const WORLD_W = 1280;
 export const WORLD_H = 720;
