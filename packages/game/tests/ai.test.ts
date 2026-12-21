@@ -167,4 +167,66 @@ describe("bot AI", () => {
     expect(ceilingTicks).toBeLessThan(30);
     expect(bigSnaps).toBeLessThan(20);
   });
+
+  test("adapts to repeated opponent habits within each difficulty's adaptCap", () => {
+    const levels: Record<"easy" | "normal" | "hard", number> = {
+      easy: 0,
+      normal: 0,
+      hard: 0,
+    };
+    for (const diff of ["easy", "normal", "hard"] as const) {
+      const cfg = DIFFICULTIES[diff];
+      const state = createSimState();
+      startMatch(state, "left");
+      state.startTicks = 0;
+      state.phase = "rally";
+
+      // Feed 12 repeated flat drives while the left player camps right at the net.
+      for (let shot = 0; shot < 12; shot++) {
+        state.ball.lastHitTick.left = state.tick + 1;
+        state.lastSideHit = "left";
+        Object.assign(state.ball, {
+          x: 520,
+          y: 340,
+          vx: 720,
+          vy: -160,
+          spin: 0,
+        });
+        state.strikers.left.x = 560;
+        state.strikers.left.y = 430;
+        stepPhysics(state, {
+          left: { kind: "pointer", x: 560, y: 430 },
+          right: { kind: "ai", config: cfg },
+        });
+      }
+
+      const ai = state.ai.right;
+      expect(ai.oppDriveRate).toBeGreaterThan(0.75);
+      expect(ai.oppNetCamp).toBeGreaterThan(0.75);
+      expect(ai.adaptLevel).toBeGreaterThan(0.15);
+      expect(ai.adaptLevel).toBeLessThanOrEqual(cfg.adaptCap);
+      levels[diff] = ai.adaptLevel;
+    }
+
+    expect(levels.easy).toBeLessThan(levels.normal);
+    expect(levels.normal).toBeLessThan(levels.hard);
+  });
+
+  test("mixes multiple shot plans (sets, dinks, lobs, spikes) across rallies", () => {
+    const state = createSimState({ winScore: 0 });
+    startMatch(state, "left");
+    state.startTicks = 0;
+    const hard = { kind: "ai", config: DIFFICULTIES.hard } as const;
+    const seenPlans = new Set<number>();
+
+    for (let t = 0; t < 60 * 35; t++) {
+      stepPhysics(state, { left: hard, right: hard });
+      if (state.phase === "rally") {
+        seenPlans.add(state.ai.left.shotPlan);
+        seenPlans.add(state.ai.right.shotPlan);
+      }
+    }
+
+    expect(seenPlans.size).toBeGreaterThanOrEqual(4);
+  });
 });

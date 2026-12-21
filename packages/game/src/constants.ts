@@ -76,6 +76,10 @@ export interface DifficultyConfig {
   readonly serveSpeed: number;
   /** Chance to use a ready power push on a spike chance that clears the net. */
   readonly powerChance: number;
+  /** How quickly the bot learns the player's patterns during a match. */
+  readonly adaptRate: number;
+  /** Ceiling (0..1) on how strongly the bot can adapt and counter habits. */
+  readonly adaptCap: number;
 }
 
 export const DIFFICULTIES: Record<DifficultyKey, DifficultyConfig> = {
@@ -89,6 +93,8 @@ export const DIFFICULTIES: Record<DifficultyKey, DifficultyConfig> = {
     swingPower: 0.88,
     serveSpeed: 0.88,
     powerChance: 0.03,
+    adaptRate: 0.04,
+    adaptCap: 0.25,
   },
   normal: {
     label: "Normal",
@@ -100,6 +106,8 @@ export const DIFFICULTIES: Record<DifficultyKey, DifficultyConfig> = {
     swingPower: 1.1,
     serveSpeed: 1.0,
     powerChance: 0.16,
+    adaptRate: 0.09,
+    adaptCap: 0.65,
   },
   hard: {
     label: "Hard",
@@ -111,6 +119,8 @@ export const DIFFICULTIES: Record<DifficultyKey, DifficultyConfig> = {
     swingPower: 1.18,
     serveSpeed: 1.08,
     powerChance: 0.28,
+    adaptRate: 0.15,
+    adaptCap: 1.0,
   },
 };
 
@@ -124,4 +134,6 @@ export const DEMO_PLAYER_CONFIG: DifficultyConfig = {
   swingPower: 0.94,
   serveSpeed: 0.95,
   powerChance: 0.35,
+  adaptRate: 0.06,
+  adaptCap: 0.45,
 };

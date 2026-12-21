@@ -91,6 +91,22 @@ export interface AIState {
   serveCurve: number;
   wantSpike: boolean;
   wantSet: boolean;
+  /** Planned shot: 0 return, 1 steered spike, 2 soft dink, 3 back-wall lob, 4 2-touch set. */
+  shotPlan: 0 | 1 | 2 | 3 | 4;
+  /** True when staging high like a spike before tapping a soft dink. */
+  fakeSpike: boolean;
+  /** Per-point tactical mood: 0 balanced, 1 net hunter, 2 trickster, 3 patient setter. */
+  styleMood: 0 | 1 | 2 | 3;
+  /** Match-long adaptation progress (0..cfg.adaptCap). */
+  adaptLevel: number;
+  /** Rolling EMA of opponent shot landing depth on our half (0 near net .. 1 back wall). */
+  oppLandingDepth: number;
+  /** Rolling EMA of how often opponent hits flat/fast drives (0..1). */
+  oppDriveRate: number;
+  /** Rolling EMA of how often opponent camps near the net (0..1). */
+  oppNetCamp: number;
+  /** Rolling EMA of how often opponent camps deep (0..1). */
+  oppDeepCamp: number;
   aimX: number;
   planHitTick: number;
   swingCommit: number;

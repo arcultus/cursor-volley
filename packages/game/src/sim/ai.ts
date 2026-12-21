@@ -58,6 +58,14 @@ export function createAIState(targetX = 0, targetY = 0): AIState {
     serveCurve: 0,
     wantSpike: false,
     wantSet: false,
+    shotPlan: 0,
+    fakeSpike: false,
+    styleMood: 0,
+    adaptLevel: 0,
+    oppLandingDepth: 0.5,
+    oppDriveRate: 0.25,
+    oppNetCamp: 0.25,
+    oppDeepCamp: 0.25,
     aimX: targetX < NET_X ? 960 : 320,
     planHitTick: NEVER,
     swingCommit: 0,
@@ -70,7 +78,17 @@ export function createAIState(targetX = 0, targetY = 0): AIState {
   };
 }
 
-/** Reset per-point serve and swing timers on an AI striker. */
+/** Reset match-long adaptation memory when a brand-new match begins. */
+export function resetAIForMatch(ai: AIState): void {
+  ai.adaptLevel = 0;
+  ai.oppLandingDepth = 0.5;
+  ai.oppDriveRate = 0.25;
+  ai.oppNetCamp = 0.25;
+  ai.oppDeepCamp = 0.25;
+  ai.styleMood = 0;
+}
+
+/** Reset per-point serve and swing timers while keeping match adaptation. */
 export function resetAIForServe(ai: AIState): void {
   ai.servePhase = 0;
   ai.serveTimer = 0;
@@ -79,6 +97,9 @@ export function resetAIForServe(ai: AIState): void {
   ai.planHitTick = NEVER;
   ai.thinkTimer = 0;
   ai.reactTimer = 0;
+  ai.shotPlan = 0;
+  ai.fakeSpike = false;
+  ai.styleMood = 0;
 }
 
 /**
@@ -215,8 +236,8 @@ function powerLineClears(
   return side === "left" ? last.x > NET_X + 65 : last.x < NET_X - 65;
 }
 
-/** Pick a serve archetype weighted by bot difficulty. */
-function pickServeStyle(cfg: DifficultyConfig): 0 | 1 | 2 | 3 | 4 {
+/** Pick a serve archetype weighted by bot difficulty and learned opponent habits. */
+function pickServeStyle(cfg: DifficultyConfig, ai: AIState): 0 | 1 | 2 | 3 | 4 {
   const r = Math.random();
   if (cfg.spikeChance < 0.35) {
     // Easy: varied standard, high sky, and float serves (skips tricky 2-touch toss).
@@ -224,19 +245,29 @@ function pickServeStyle(cfg: DifficultyConfig): 0 | 1 | 2 | 3 | 4 {
     if (r < 0.78) return 1;
     return 3;
   }
+  // When adapted, punish predictable receive positioning:
+  // deep campers get more short floats & 2-touch tosses; net campers get deep drives & sky serves.
+  if (ai.adaptLevel > 0.25 && r < 0.32 * ai.adaptLevel) {
+    if (ai.oppDeepCamp > ai.oppNetCamp + 0.12) {
+      return Math.random() < 0.62 ? 3 : 4;
+    }
+    if (ai.oppNetCamp > ai.oppDeepCamp + 0.12) {
+      return Math.random() < 0.58 ? 2 : 1;
+    }
+  }
   if (cfg.spikeChance < 0.72) {
     // Normal: balanced variety across all five archetypes.
-    if (r < 0.28) return 0;
-    if (r < 0.5) return 1;
-    if (r < 0.7) return 2;
-    if (r < 0.86) return 3;
+    if (r < 0.26) return 0;
+    if (r < 0.48) return 1;
+    if (r < 0.68) return 2;
+    if (r < 0.85) return 3;
     return 4;
   }
-  // Hard: aggressive mix with more deep drives, sky serves, and 2-touch tosses.
-  if (r < 0.18) return 0;
-  if (r < 0.4) return 1;
-  if (r < 0.68) return 2;
-  if (r < 0.82) return 3;
+  // Hard: aggressive mix with deep drives, sky serves, short floats, and 2-touch tosses.
+  if (r < 0.16) return 0;
+  if (r < 0.36) return 1;
+  if (r < 0.62) return 2;
+  if (r < 0.8) return 3;
   return 4;
 }
 
@@ -245,23 +276,82 @@ function pickAimX(
   side: Side,
   opponentX: number,
   cfg: DifficultyConfig,
+  ai: AIState,
 ): number {
   const isRight = side === "right";
   const jitter = (Math.random() - 0.5) * 110;
-  // Higher difficulties intentionally place shots away from the opponent more often;
-  // lower difficulties mostly return into general playable court areas.
-  const smartChance = clamp(cfg.spikeChance, 0.15, 0.78);
+  // Higher difficulties (and higher adaptation) aim into open court more often.
+  const smartChance = clamp(cfg.spikeChance + ai.adaptLevel * 0.22, 0.15, 0.88);
   if (Math.random() > smartChance) {
     return isRight
       ? clamp(150 + Math.random() * 380, 105, 550)
       : clamp(750 + Math.random() * 380, 730, 1175);
   }
   if (isRight) {
-    const base = opponentX < 350 ? 510 : 150;
+    const base = opponentX < 350 ? 520 : 140;
     return clamp(base + jitter, 95, 560);
   }
-  const base = opponentX > 930 ? 770 : 1130;
+  const base = opponentX > 930 ? 760 : 1140;
   return clamp(base + jitter, 720, 1185);
+}
+
+/**
+ * Update match-long opponent habit trackers and adaptation level whenever
+ * the opponent strikes the ball.
+ */
+function observeOpponentShot(
+  state: SimState,
+  side: Side,
+  ai: AIState,
+  cfg: DifficultyConfig,
+  oppX: number,
+): void {
+  const { ball } = state;
+  const isRight = side === "right";
+  const incoming = isRight ? ball.vx > 80 : ball.vx < -80;
+  if (!incoming) return;
+
+  // Flat/fast shove vs high arc.
+  const isDrive = Math.abs(ball.vx) > 540 && ball.vy > -380;
+  ai.oppDriveRate = ai.oppDriveRate * 0.72 + (isDrive ? 1 : 0) * 0.28;
+
+  // Opponent positioning habit (crowding net vs camping deep).
+  const oppDistFromNet = Math.abs(oppX - NET_X);
+  ai.oppNetCamp = ai.oppNetCamp * 0.74 + (oppDistFromNet < 245 ? 1 : 0) * 0.26;
+  ai.oppDeepCamp =
+    ai.oppDeepCamp * 0.74 + (oppDistFromNet > 365 ? 1 : 0) * 0.26;
+
+  // Projected landing depth on our half (0 near net .. 1 near back wall).
+  const preview = predictBall(ball, 2.2);
+  const last = preview[preview.length - 1];
+  if (last) {
+    const onMySide = isRight ? last.x > NET_X : last.x < NET_X;
+    if (onMySide) {
+      const halfSpan = Math.max(1, WALL_RIGHT - NET_X - BALL_R);
+      const depth = clamp(Math.abs(last.x - NET_X) / halfSpan, 0, 1);
+      ai.oppLandingDepth = ai.oppLandingDepth * 0.72 + depth * 0.28;
+    }
+  }
+
+  // Faster learning when the player leans heavily on one repeatable habit.
+  const habitStrength = Math.max(
+    ai.oppDriveRate,
+    ai.oppNetCamp,
+    ai.oppDeepCamp,
+    Math.abs(ai.oppLandingDepth - 0.5) * 2,
+  );
+  const myScore = ofSide(state.scores, side);
+  const oppScore = ofSide(state.scores, opposite(side));
+  const scoreDiff = myScore - oppScore;
+
+  let delta = cfg.adaptRate * (0.65 + 0.75 * habitStrength);
+  if (scoreDiff <= -2) delta *= 1.35;
+  // On Easy/Normal, if the bot pulls well ahead, ease off slightly so matches
+  // stay lively and competitive instead of turning into one-sided blowouts.
+  if (cfg.adaptCap < 0.85 && scoreDiff >= 3) {
+    delta = -0.025;
+  }
+  ai.adaptLevel = clamp(ai.adaptLevel + delta, 0, cfg.adaptCap);
 }
 
 /**
@@ -279,47 +369,151 @@ function refreshShotPlan(
   const hitKey =
     latestHit === NEVER && state.phase === "rally" ? -1 : latestHit;
   if (hitKey === ai.planHitTick) return;
+  if (ai.planHitTick === NEVER) {
+    // First read of a new point: roll tactical flavor (AI-only so pointer sims stay deterministic).
+    const r = Math.random();
+    if (r < 0.34) ai.styleMood = 0;
+    else if (r < 0.58) ai.styleMood = 1;
+    else if (r < 0.8) ai.styleMood = 2;
+    else ai.styleMood = 3;
+  }
   ai.planHitTick = hitKey;
 
   const oppX = ofSide(state.strikers, opposite(side)).x;
+  const oppDistFromNet = Math.abs(oppX - NET_X);
   ai.idleOffsetX = (Math.random() - 0.5) * 44;
   ai.idleOffsetY = (Math.random() - 0.5) * 22;
 
+  const effNoise = cfg.predNoise * (1 - ai.adaptLevel * 0.28);
+  const effSpikeChance = clamp(
+    cfg.spikeChance +
+      ai.adaptLevel * 0.12 +
+      (ai.styleMood === 1 ? 0.14 : ai.styleMood === 2 ? -0.1 : 0),
+    0.15,
+    0.9,
+  );
+
   if (state.lastSideHit === side) {
-    // We just hit the ball: end active swing and coast briefly into follow-through.
+    // We just hit the ball (e.g. a 2-touch self-set): choose the touch-2 finisher.
     if (ai.swingCommit > 0) {
       ai.swingCommit = 0;
       ai.followThrough = 0.14 + Math.random() * 0.08;
     }
     const deepSelfSet = Math.abs(ball.x - NET_X) > 360;
-    ai.wantSpike =
-      !deepSelfSet && Math.random() < Math.min(0.9, cfg.spikeChance + 0.1);
     ai.wantSet = false;
-    ai.aimX = pickAimX(side, oppX, cfg);
-    ai.noiseX = (Math.random() - 0.5) * 2 * cfg.predNoise * 0.6;
-    ai.noiseY = (Math.random() - 0.5) * 2 * cfg.predNoise * 0.45;
+    ai.fakeSpike = false;
+    ai.aimX = pickAimX(side, oppX, cfg, ai);
+
+    const trickReady = cfg.adaptCap >= 0.45 && !deepSelfSet;
+    const oppDeepNow = oppDistFromNet > 345;
+    const oppNearNow = oppDistFromNet < 235;
+    const r = Math.random();
+    if (
+      trickReady &&
+      (oppDeepNow || ai.styleMood === 2) &&
+      r < 0.24 + ai.adaptLevel * 0.22
+    ) {
+      // Fake a spike wind-up, then drop a soft dink just over the tape.
+      ai.shotPlan = 2;
+      ai.fakeSpike = Math.random() < 0.65;
+      ai.wantSpike = ai.fakeSpike;
+    } else if (trickReady && oppNearNow && r < 0.26 + ai.adaptLevel * 0.22) {
+      // Opponent rushed the net to block our set: lob over their head.
+      ai.shotPlan = 3;
+      ai.wantSpike = false;
+    } else if (
+      !deepSelfSet &&
+      Math.random() < Math.min(0.92, effSpikeChance + 0.12)
+    ) {
+      ai.shotPlan = 1;
+      ai.wantSpike = true;
+    } else {
+      ai.shotPlan = 0;
+      ai.wantSpike = false;
+    }
+
+    ai.noiseX = (Math.random() - 0.5) * 2 * effNoise * 0.6;
+    ai.noiseY = (Math.random() - 0.5) * 2 * effNoise * 0.45;
     ai.thinkTimer = Math.min(ai.thinkTimer, 0.045);
     ai.reactTimer = 0;
     return;
   }
 
-  // Opponent struck the ball: natural human perception delay + per-shot read.
-  // Fast spikes/smashes take realistic human reaction time to read and carry
-  // larger spatial error, while high serves/lobs hang long enough that all
-  // bots read them smoothly.
+  // Opponent struck the ball: update adaptation memory + pick our shot plan.
+  observeOpponentShot(state, side, ai, cfg, oppX);
+
   const ballSpd = Math.hypot(ball.vx, ball.vy);
   const fastDrive =
     (Math.abs(ball.vx) > 600 && ballSpd > 800) || ballSpd > 1120;
-  const speedDelay = fastDrive ? 1.45 : 1;
-  const speedNoise = fastDrive ? 2.2 : 1;
-  const baseReact = cfg.reactionDelay * 1.45 + (fastDrive ? 0.12 : 0.055);
+  // Adapting to repeated flat drives reduces how caught-off-guard the bot is.
+  const driveRelief = fastDrive
+    ? 1 - ai.oppDriveRate * ai.adaptLevel * 0.28
+    : 1;
+  const speedDelay = fastDrive ? 1.45 * driveRelief : 1;
+  const speedNoise = fastDrive ? 2.2 * driveRelief : 1;
+  const effReact = cfg.reactionDelay * (1 - ai.adaptLevel * 0.24);
+  const baseReact = effReact * 1.45 + (fastDrive ? 0.11 * driveRelief : 0.055);
   ai.reactTimer = baseReact * speedDelay * (0.85 + Math.random() * 0.35);
   ai.thinkTimer = ai.reactTimer;
-  ai.noiseX = (Math.random() - 0.5) * 2 * cfg.predNoise * speedNoise;
-  ai.noiseY = (Math.random() - 0.5) * 2 * cfg.predNoise * 0.7 * speedNoise;
-  ai.wantSpike = Math.random() < cfg.spikeChance;
-  ai.wantSet = Math.random() < 0.22;
-  ai.aimX = pickAimX(side, oppX, cfg);
+  ai.noiseX = (Math.random() - 0.5) * 2 * effNoise * speedNoise;
+  ai.noiseY = (Math.random() - 0.5) * 2 * effNoise * 0.7 * speedNoise;
+  ai.aimX = pickAimX(side, oppX, cfg, ai);
+  ai.fakeSpike = false;
+
+  // Choose varied shot plans so rallies mix 1-touch counters, 2-touch sets,
+  // soft dinks, back-wall lobs, and steered spikes.
+  const setChance =
+    cfg.adaptCap < 0.35
+      ? 0.1
+      : 0.16 +
+        (ai.styleMood === 3 ? 0.22 : 0) +
+        ai.adaptLevel * 0.12 -
+        (fastDrive ? 0.08 : 0);
+  const oppNear =
+    oppDistFromNet < 245 || (ai.oppNetCamp > 0.55 && ai.adaptLevel > 0.3);
+  const oppDeep =
+    oppDistFromNet > 350 || (ai.oppDeepCamp > 0.55 && ai.adaptLevel > 0.3);
+  const lobChance =
+    cfg.adaptCap < 0.35
+      ? 0.08
+      : oppNear
+        ? 0.28 + ai.adaptLevel * 0.28
+        : ai.styleMood === 2
+          ? 0.16
+          : 0.06;
+  const dinkChance =
+    cfg.adaptCap < 0.35
+      ? 0.05
+      : oppDeep
+        ? 0.2 + ai.adaptLevel * 0.26
+        : ai.styleMood === 2
+          ? 0.22
+          : 0.07;
+
+  const roll = Math.random();
+  if (roll < setChance) {
+    ai.shotPlan = 4;
+    ai.wantSet = true;
+    ai.wantSpike = false;
+  } else if (roll < setChance + dinkChance) {
+    ai.shotPlan = 2;
+    ai.wantSet = false;
+    // Stage high like a spike on ~55% of dinks (Normal/Hard) to disguise the tip.
+    ai.fakeSpike = cfg.adaptCap >= 0.45 && Math.random() < 0.55;
+    ai.wantSpike = ai.fakeSpike;
+  } else if (roll < setChance + dinkChance + lobChance) {
+    ai.shotPlan = 3;
+    ai.wantSet = false;
+    ai.wantSpike = false;
+  } else if (Math.random() < effSpikeChance) {
+    ai.shotPlan = 1;
+    ai.wantSet = false;
+    ai.wantSpike = true;
+  } else {
+    ai.shotPlan = 0;
+    ai.wantSet = false;
+    ai.wantSpike = false;
+  }
 }
 
 /**
@@ -466,8 +660,23 @@ export function updateAIStriker(
   const fwdDir = -backDir;
   const minX = sideMinX(side);
   const maxX = sideMaxX(side);
-  const homeX = isRight ? 905 : 375;
-  const homeY = 460;
+  // Adaptive home stance: shifts with the opponent's learned depth, flat-drive
+  // frequency, and the current point's tactical mood.
+  const adapt = ai.adaptLevel;
+  const depthShift = (ai.oppLandingDepth - 0.5) * 140 * adapt * backDir;
+  const driveBias = Math.max(0, ai.oppDriveRate - 0.42) * adapt;
+  const driveBackShift = driveBias * 70 * backDir;
+  const moodShiftX =
+    ai.styleMood === 1 ? fwdDir * 42 : ai.styleMood === 3 ? backDir * 30 : 0;
+  const moodShiftY = ai.styleMood === 1 ? -18 : driveBias * 24;
+  const homeX = clamp(
+    (isRight ? 905 : 375) + depthShift + driveBackShift + moodShiftX,
+    minX + 75,
+    maxX - 75,
+  );
+  const homeY = clamp(460 + moodShiftY, 415, 505);
+  const effMaxSpeed = cfg.maxSpeed * (1 + adapt * 0.11);
+  const effPowerChance = clamp(cfg.powerChance + adapt * 0.08, 0.02, 0.36);
   const { ball } = state;
   const time = simTime(state);
 
@@ -483,7 +692,7 @@ export function updateAIStriker(
 
   if (isServing) {
     if (ai.servePhase === 0 && ai.serveTimer === 0) {
-      ai.serveStyle = pickServeStyle(cfg);
+      ai.serveStyle = pickServeStyle(cfg, ai);
       ai.serveDelay = 0.24 + Math.random() * 0.32;
       ai.serveLift = (Math.random() - 0.5) * 2;
       ai.serveCurve = (Math.random() - 0.5) * 2;
@@ -723,7 +932,9 @@ export function updateAIStriker(
             distNow < 135 &&
             ballSpd < 900 &&
             behindBall &&
-            Math.random() < cfg.powerChance &&
+            ai.shotPlan !== 2 &&
+            ai.shotPlan !== 4 &&
+            Math.random() < effPowerChance &&
             powerLineClears(state, side, leadX, leadY)
           ) {
             startDash(state, side, leadX - striker.x, leadY - striker.y, emit);
@@ -790,27 +1001,53 @@ export function updateAIStriker(
             ai.targetX = aimX;
             ai.targetY = aimY;
           } else if (
+            ai.shotPlan === 2 &&
+            !deepBack &&
+            !tooLow &&
+            distFromNet < 310 &&
+            leadY < NET_TOP_Y + 26
+          ) {
+            // Soft net dink / fake-spike tip: gentle high touch that clears the
+            // tape and drops short before a deep opponent can get forward.
+            const aimX = leadX + fwdDir * 24;
+            const aimY = leadY - 26;
+            const dx = aimX - striker.x;
+            const dy = aimY - striker.y;
+            const len = Math.hypot(dx, dy) || 1;
+            const mag = clamp(470 + distFromNet * 0.55, 450, 620) * fallCushion;
+            swingVx = (dx / len) * mag;
+            swingVy = (dy / len) * mag;
+            ai.targetX = aimX;
+            ai.targetY = aimY;
+          } else if (
             ai.wantSpike &&
             strikerAbove &&
             canAttackHeight &&
             !deepBack &&
             !tooLow
           ) {
-            // Sharp attacking spike through the ball toward the open court.
+            // Steered attacking spike: aim angle follows ai.aimX (steep into
+            // front court when open, flatter penetrating drive toward back wall).
             const clearMargin = NET_TOP_Y - leadY;
-            const dropY =
-              (clearMargin > 115 && distFromNet < 270) ||
-              (distFromNet < 200 && clearMargin > 68)
-                ? 24
-                : clearMargin > 70 && distFromNet < 250
-                  ? 8
-                  : -12;
-            const aimX = leadX + fwdDir * 36;
+            const targetDist = Math.abs(ai.aimX - NET_X);
+            const wantShortSpike = targetDist < 260;
+            const wantDeepDrive = targetDist > 420;
+            const dropY = wantDeepDrive
+              ? -10
+              : wantShortSpike && clearMargin > 75 && distFromNet < 260
+                ? 28
+                : (clearMargin > 115 && distFromNet < 270) ||
+                    (distFromNet < 200 && clearMargin > 68)
+                  ? 22
+                  : clearMargin > 70 && distFromNet < 250
+                    ? 8
+                    : -12;
+            const aimX = leadX + fwdDir * (wantDeepDrive ? 42 : 34);
             const aimY = leadY + dropY;
             const dx = aimX - striker.x;
             const dy = aimY - striker.y;
             const len = Math.hypot(dx, dy) || 1;
-            const mag = clamp(980 * cfg.swingPower, 540, cfg.maxSpeed * 1.18);
+            const mag = clamp(980 * cfg.swingPower, 540, effMaxSpeed * 1.18);
             swingVx = (dx / len) * mag;
             swingVy = (dy / len) * mag;
             ai.targetX = aimX;
@@ -820,17 +1057,34 @@ export function updateAIStriker(
             (deepBack ||
               tooLow ||
               (ai.wantSet &&
-                leadY > NET_TOP_Y - 18 &&
-                distFromNet > 250 &&
-                Math.abs(ball.vy) > 420))
+                state.touches <= 1 &&
+                distFromNet > 125 &&
+                leadY > PLAYABLE_MIN_Y + 30))
           ) {
-            // Controlled 2-touch set: cushion up and forward toward the net.
-            const aimX = leadX + fwdDir * (deepBack ? 20 : 12);
-            const aimY = leadY - 18;
+            // Controlled 2-touch set: cushion up and forward toward the net so
+            // touch 2 can unleash a spike, fake-spike dink, or power push.
+            const aimX = leadX + fwdDir * (deepBack ? 20 : 14);
+            const aimY = leadY - (ai.wantSet ? 26 : 18);
             const dx = aimX - striker.x;
             const dy = aimY - striker.y;
             const len = Math.hypot(dx, dy) || 1;
-            const mag = clamp(620 * cfg.swingPower * fallCushion, 280, 680);
+            const mag = clamp(610 * cfg.swingPower * fallCushion, 320, 660);
+            swingVx = (dx / len) * mag;
+            swingVy = (dy / len) * mag;
+            ai.targetX = aimX;
+            ai.targetY = aimY;
+          } else if (ai.shotPlan === 3 && !deepBack) {
+            // Tactical back-wall lob: high lift over a net-camping opponent.
+            const aimX = leadX + fwdDir * 22;
+            const aimY = leadY - 36;
+            const dx = aimX - striker.x;
+            const dy = aimY - striker.y;
+            const len = Math.hypot(dx, dy) || 1;
+            const mag = clamp(
+              810 * cfg.swingPower * fallCushion,
+              560,
+              effMaxSpeed * 1.05,
+            );
             swingVx = (dx / len) * mag;
             swingVy = (dy / len) * mag;
             ai.targetX = aimX;
@@ -849,7 +1103,7 @@ export function updateAIStriker(
             const mag = clamp(
               baseMag * cfg.swingPower * reach * fallCushion,
               340,
-              cfg.maxSpeed * 1.14,
+              effMaxSpeed * 1.14,
             );
             swingVx = (dx / len) * mag;
             swingVy = (dy / len) * mag;
@@ -910,7 +1164,7 @@ export function updateAIStriker(
   // Natural pacing: glide calmly when hang time is generous or recovering,
   // sprint at full speed when time is tight or during a swing.
   const distToTarget = Math.hypot(tx - striker.x, ty - striker.y);
-  const footworkCap = cfg.maxSpeed * 0.78;
+  const footworkCap = effMaxSpeed * 0.78;
   let maxSpd: number;
   if (isServing) {
     if (ai.servePhase === 2) {
@@ -925,11 +1179,11 @@ export function updateAIStriker(
       maxSpd = 400;
     }
   } else if (ai.swingCommit > 0) {
-    maxSpd = cfg.maxSpeed * 1.24;
+    maxSpd = effMaxSpeed * 1.24;
   } else if (ai.interceptTime >= 1.35) {
     // Relaxed recovery jog back to ready stance so the bot can be genuinely
     // wrong-footed by quick drops/deep follow-ups, just like a human.
-    maxSpd = clamp(cfg.maxSpeed * 0.38, 240, 440);
+    maxSpd = clamp(effMaxSpeed * 0.38, 240, 440);
   } else if (ai.interceptTime > 0.42) {
     const budget = Math.max(0.2, ai.interceptTime - 0.22);
     const paced = (distToTarget / budget) * 1.35 + 150;

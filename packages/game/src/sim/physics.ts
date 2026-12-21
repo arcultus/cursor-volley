@@ -39,6 +39,7 @@ import type {
 import {
   createAIState,
   predictBall,
+  resetAIForMatch,
   resetAIForServe,
   updateAIStriker,
 } from "./ai.ts";
@@ -212,6 +213,8 @@ export function startMatch(
   parkStriker(state, "right", WORLD_W - PARK_X, PARK_Y);
   state.strikers.left.powerCooldown = 0;
   state.strikers.right.powerCooldown = 0;
+  resetAIForMatch(state.ai.left);
+  resetAIForMatch(state.ai.right);
   resetForServe(state, server, emit);
   state.startTicks = START_COUNTDOWN_TICKS;
 }
