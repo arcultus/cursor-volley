@@ -19,6 +19,7 @@ import type { SocketData } from "./broker.ts";
 import type { ServerConfig } from "./config.ts";
 import { AppDatabase } from "./db.ts";
 import type { UserRecord } from "./db.ts";
+import { serverLogger } from "./logger.ts";
 import { RoomManager } from "./rooms.ts";
 import type { ManagedRoom } from "./rooms.ts";
 
@@ -62,6 +63,9 @@ class WindowLimiter {
 const SESSION_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
 
 export function startServer(config: ServerConfig): RunningServer {
+  const log = serverLogger("server");
+  const authLog = serverLogger("auth");
+  const roomLog = serverLogger("room");
   const db = new AppDatabase(config.sqlitePath);
   const oauth = new OAuthManager(
     config.oauth,
@@ -82,6 +86,18 @@ export function startServer(config: ServerConfig): RunningServer {
       : undefined;
     // Do not record self-play if the same account somehow joins both seats.
     if (leftUser && rightUser && leftUser === rightUser) return;
+
+    roomLog.info("match finished", {
+      room: room.engine.code,
+      public: room.isPublic,
+      winner: info.winner,
+      leftName: info.leftName,
+      rightName: info.rightName,
+      leftScore: info.scores.left,
+      rightScore: info.scores.right,
+      longestRally: info.longestRally,
+      durationSeconds: info.durationSeconds,
+    });
 
     if (leftUser) {
       db.recordOnlineMatch(
@@ -261,7 +277,12 @@ export function startServer(config: ServerConfig): RunningServer {
             );
           }
           return redirectResponse(started.redirectUrl, [started.bindCookie]);
-        } catch {
+        } catch (err) {
+          authLog.warn("oauth start failed", {
+            provider,
+            ip: clientIp(request, bunServer),
+            error: err instanceof Error ? err.message : String(err),
+          });
           return redirectResponse(`${config.publicBaseUrl}/?authError=start`);
         }
       }
@@ -302,12 +323,23 @@ export function startServer(config: ServerConfig): RunningServer {
             Date.now(),
           );
           if (user.banned) {
+            authLog.warn("banned user login blocked", {
+              provider,
+              userId: user.id,
+              ip: clientIp(request, bunServer),
+            });
             return redirectResponse(
               `${config.publicBaseUrl}/?authError=banned`,
               [oauth.clearBindCookie()],
             );
           }
           const sessionToken = db.createSession(user.id, Date.now());
+          authLog.info("oauth sign-in", {
+            provider,
+            userId: user.id,
+            displayName: user.displayName,
+            ip: clientIp(request, bunServer),
+          });
           const sessionCookie = buildCookie(SESSION_COOKIE_NAME, sessionToken, {
             maxAgeSeconds: SESSION_MAX_AGE_SECONDS,
             secure: config.cookieSecure,
@@ -316,7 +348,12 @@ export function startServer(config: ServerConfig): RunningServer {
             sessionCookie,
             oauth.clearBindCookie(),
           ]);
-        } catch {
+        } catch (err) {
+          authLog.warn("oauth callback failed", {
+            provider,
+            ip: clientIp(request, bunServer),
+            error: err instanceof Error ? err.message : String(err),
+          });
           return redirectResponse(`${config.publicBaseUrl}/?authError=failed`, [
             oauth.clearBindCookie(),
           ]);
@@ -404,6 +441,10 @@ export function startServer(config: ServerConfig): RunningServer {
           return respond(request, { error: "Sign in required" }, 401);
         }
         db.deleteUser(user.id);
+        authLog.info("account deleted", {
+          userId: user.id,
+          ip: clientIp(request, bunServer),
+        });
         const clear = buildCookie(SESSION_COOKIE_NAME, "", {
           maxAgeSeconds: 0,
           secure: config.cookieSecure,
@@ -438,6 +479,11 @@ export function startServer(config: ServerConfig): RunningServer {
             503,
           );
         }
+        roomLog.info("room created", {
+          room: created.engine.code,
+          public: false,
+          ip,
+        });
         return respond(
           request,
           { ...created.engine.getSummary(now), public: false },
@@ -469,6 +515,11 @@ export function startServer(config: ServerConfig): RunningServer {
             503,
           );
         }
+        roomLog.info("matchmake", {
+          room: result.room.engine.code,
+          matched: result.matched,
+          ip,
+        });
         return respond(
           request,
           {
@@ -515,7 +566,7 @@ export function startServer(config: ServerConfig): RunningServer {
           : sanitizePlayerName(queryName, "Player");
         const peerId = crypto.randomUUID();
         const upgraded = bunServer.upgrade(request, {
-          data: { roomCode, peerId, name, userId: authed?.id ?? null },
+          data: { roomCode, peerId, name, userId: authed?.id ?? null, ip },
         });
         if (upgraded) return undefined;
         return respond(
@@ -532,7 +583,7 @@ export function startServer(config: ServerConfig): RunningServer {
       idleTimeout: 30,
       perMessageDeflate: false,
       open(ws) {
-        const { roomCode, peerId, name, userId } = ws.data;
+        const { roomCode, peerId, name, userId, ip } = ws.data;
         const managed = rooms.getRoom(roomCode);
         if (!managed) {
           ws.close(1008, "room_gone");
@@ -554,7 +605,17 @@ export function startServer(config: ServerConfig): RunningServer {
           managed.peerUsers.delete(peerId);
           managed.broker.unregister(peerId);
           ws.close(1008, result.code);
+          return;
         }
+        roomLog.info("player joined", {
+          room: roomCode,
+          public: managed.isPublic,
+          seat: result.seat,
+          name,
+          userId,
+          ip,
+          players: managed.engine.playerCount,
+        });
       },
       message(ws, raw) {
         const managed = rooms.getRoom(ws.data.roomCode);
@@ -562,6 +623,11 @@ export function startServer(config: ServerConfig): RunningServer {
         const text = typeof raw === "string" ? raw : decoder.decode(raw);
         const parsed = parseClientMessage(text);
         if (!parsed) {
+          log.warn("bad websocket message", {
+            room: ws.data.roomCode,
+            name: ws.data.name,
+            ip: ws.data.ip,
+          });
           ws.close(1003, "bad_message");
           return;
         }
@@ -570,7 +636,15 @@ export function startServer(config: ServerConfig): RunningServer {
           parsed,
           monotonicNow(),
         );
-        if (result === "kick") ws.close(1008, "rate_limited");
+        if (result === "kick") {
+          log.warn("player rate-limited", {
+            room: ws.data.roomCode,
+            name: ws.data.name,
+            userId: ws.data.userId,
+            ip: ws.data.ip,
+          });
+          ws.close(1008, "rate_limited");
+        }
       },
       close(ws) {
         const managed = rooms.getRoom(ws.data.roomCode);
@@ -578,6 +652,13 @@ export function startServer(config: ServerConfig): RunningServer {
         managed.peerUsers.delete(ws.data.peerId);
         managed.engine.leave(ws.data.peerId, monotonicNow());
         managed.broker.unregister(ws.data.peerId);
+        roomLog.info("player left", {
+          room: ws.data.roomCode,
+          name: ws.data.name,
+          userId: ws.data.userId,
+          ip: ws.data.ip,
+          players: managed.engine.playerCount,
+        });
       },
     },
   });

@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@cursor-volley/game": "workspace:*",
+    "@logtape/logtape": "2.4.3",
     "oauth4webapi": "3.8.9"
   }
 }

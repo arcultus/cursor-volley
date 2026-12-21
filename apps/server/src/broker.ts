@@ -11,6 +11,7 @@ export interface SocketData {
   readonly peerId: string;
   readonly name: string;
   readonly userId: string | null;
+  readonly ip: string;
 }
 
 /**
