@@ -26,26 +26,36 @@ Run from the repo root:
 - `packages/game/` (`@cursor-volley/game`) — pure DOM-free, runtime-agnostic simulation and multiplayer core shared by web and the Bun server.
   - `src/constants.ts` — world dimensions, radii, gravity, `TICK_RATE`/`FIXED_DT`, and bot difficulty presets.
   - `src/types.ts` — shared TypeScript types.
-  - `src/physics.ts` — swept-circle collision, progressive swing curve, power-push dash, ball ghosting (a just-hit ball passes through its own striker), possession clock, net spring, AI prediction, and shared pointer-driven striker updates.
-  - `src/protocol.ts` — typed client/server messages, snapshot serialization, and runtime validation (no `any`).
-  - `src/prediction.ts` — `PredictionClient`: client-side prediction, server reconciliation, correction smoothing and jitter-adaptive pacing.
-  - `src/room.ts` — backend-agnostic `RoomEngine`, `RoomBroker`, and `RoomStorage` interfaces (no timers or runtime APIs).
+  - `src/sim/helpers.ts` — court bounds, `ofSide` AOT helper, possession clock math, and shared dash steppers.
+  - `src/sim/ai.ts` — drag/ceiling-aware trajectory prediction (`predictBall`) and natural bot AI (`updateAIStriker`) with varied serve archetypes.
+  - `src/sim/physics.ts` — swept-circle collision, progressive swing curve, power-push dash, ball ghosting, possession clock, net spring, waiting-room practice sandbox (`stepPracticePhysics`), and pointer-driven striker updates.
+  - `src/sim/stats.ts` — `MatchStatsTracker`, `PlayerStats`, and `MatchHistoryEntry` shared by server online stats and client solo stats.
+  - `src/net/protocol.ts` — typed client/server messages, snapshot serialization, and runtime validation (no `any`).
+  - `src/net/prediction.ts` — `PredictionClient`: client-side prediction, server reconciliation, correction smoothing and jitter-adaptive pacing.
+  - `src/net/room.ts` — backend-agnostic `RoomEngine`, `RoomBroker`, and `RoomStorage` interfaces (no timers or runtime APIs).
   - `src/index.ts` — package barrel export.
+  - `tests/` — unit and integration tests for physics, bot AI, stats/practice, protocol, prediction netcode, and rooms.
 - `apps/web/` (`@cursor-volley/web`) — Astro 7 SSR frontend (`@igloczek/astro-bun-adapter`, `output: "server"`) with SolidJS 2 UI.
-  - `src/pages/index.astro` — SSR entry page passing server URL env config to `<VolleyGame client:load />`.
-  - `src/components/VolleyGame.tsx` — SolidJS 2 HUD, solo controls, online lobby, invite links, and overlays.
-  - `src/game/transport.ts` — WebSocket client connector and endpoint URL normalization.
-  - `src/game/client.ts` — canvas loop, input streaming, remote snapshot/event handling, and snapshot bridge to SolidJS.
+  - `src/pages/index.astro`, `privacy.astro`, `terms.astro` — SSR entry page (passing server URL env config to `<VolleyGame client:load />`) and concise legal pages.
+  - `src/components/VolleyGame.tsx` — SolidJS 2 HUD, solo controls, Quick Match, waiting-room warmup HUD, private rooms, and overlays.
+  - `src/components/ProfileDialog.tsx` — quiet, optional OAuth account + separated Online/Solo stats modal.
+  - `src/game/transport.ts` — WebSocket client connector, Quick Match, lobby stats, and endpoint URL normalization.
+  - `src/game/account.ts`, `src/game/soloStats.ts` — optional OAuth profile API client and browser-local Solo stats store.
+  - `src/game/client.ts` — canvas loop, waiting-room practice sandbox, input streaming, remote snapshot/event handling, and snapshot bridge to SolidJS.
   - `src/game/renderer.ts` — riso-print Canvas 2D renderer (five inks: paper, navy, pink, blue, yellow).
   - `src/game/effects.ts` — particles, rings, trails, floating text and shake, driven by `SimEvent`s.
   - `src/game/referee.ts` — up-referee gesture state machine with two-bone IK arms.
   - `src/game/countdown.ts` — serve countdown beats (start light, stamped numerals, GO) driven by the sim's `startTicks`.
   - `src/game/sound.ts` — Web Audio SFX synthesizer, including the referee's whistle.
+  - `tests/` — unit tests for countdown, effects, referee, and transport.
 - `apps/server/` (`@cursor-volley/server`) — `Bun.serve()` HTTP + WebSocket multiplayer server compiled AOT via `bun compile`.
-  - `src/config.ts` — typed `HOST`, `PORT`, `ALLOWED_ORIGINS`, `MAX_ROOMS`, `ROOM_CREATES_PER_MINUTE` config loader.
+  - `src/config.ts` — typed `HOST`, `PORT`, `ALLOWED_ORIGINS`, `MAX_ROOMS`, `ROOM_CREATES_PER_MINUTE`, `SQLITE_PATH`, `PUBLIC_BASE_URL`, and optional Discord/Google/GitHub OAuth config loader.
+  - `src/db.ts` — `bun:sqlite` WAL store for optional OAuth accounts, hashed sessions, online stats, match history, and IP bans.
+  - `src/auth.ts` — `oauth4webapi` OAuth 2.0 + PKCE manager for Discord, Google (`openid profile`), and GitHub.
   - `src/broker.ts` — in-memory Bun WebSocket `RoomBroker` and `RoomStorage`.
-  - `src/rooms.ts` — `RoomManager` driving active rooms on a shared 60Hz tick loop with empty-room cleanup.
-  - `src/server.ts` — `/health`, `/`, `POST /api/rooms`, `GET /api/rooms/:code`, and `GET /ws`.
+  - `src/rooms.ts` — `RoomManager` driving private & public Quick Match rooms on a shared 60Hz tick loop with empty-room cleanup.
+  - `src/server.ts` — `/health`, `/`, `/api/lobby`, `POST /api/rooms`, `POST /api/matchmake`, `GET /api/rooms/:code`, `/api/auth/*`, `/api/me`, and `GET /ws`.
+  - `tests/` — live Bun.serve() HTTP + WebSocket integration tests.
   - `Dockerfile` — multi-stage BuildKit image running the trimmed AOT binary on distroless nonroot.
 - `.github/workflows/` — `ci.yml` (`just ci`) and `docker.yml` (server and web images for amd64 and arm64 on native runners, merged into multi-arch GHCR tags; one shared registry cache per image and arch).
 - `e2e/` — browser end-to-end tests and the harness that starts the server, the built web app and Chromium.

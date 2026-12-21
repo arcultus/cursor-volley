@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createSimState, startMatch, stepPhysics } from "./physics.ts";
+import { createSimState, startMatch, stepPhysics } from "../src/sim/physics.ts";
 import {
   decodeSim,
   encodeMessage,
@@ -9,7 +9,7 @@ import {
   parseServerMessage,
   sanitizePlayerName,
   sanitizeRoomCode,
-} from "./protocol.ts";
+} from "../src/net/protocol.ts";
 
 describe("protocol", () => {
   test("sanitizes room codes", () => {

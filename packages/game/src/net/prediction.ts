@@ -1,8 +1,9 @@
-import { FIXED_DT } from "./constants.ts";
-import { opposite, stepPhysics } from "./physics.ts";
+import { FIXED_DT } from "../constants.ts";
+import { opposite } from "../sim/helpers.ts";
+import { stepPhysics } from "../sim/physics.ts";
 import { decodeSim } from "./protocol.ts";
 import type { ClientMessage, SnapshotMessage } from "./protocol.ts";
-import type { EmitEvent, Side, SimState, StepInput } from "./types.ts";
+import type { EmitEvent, Side, SimState, StepInput } from "../types.ts";
 
 /** Positions the renderer interpolates between ticks. */
 export interface Pose {

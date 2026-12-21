@@ -7,7 +7,7 @@ import {
   describeClose,
   lookupRoom,
   normalizeServerUrl,
-} from "./transport.ts";
+} from "../src/game/transport.ts";
 
 class FakeWebSocket {
   readyState = 0;

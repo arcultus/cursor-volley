@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { FOREARM, Referee, solveArm, UPPER_ARM } from "./referee.ts";
-import type { WhistleKind } from "./referee.ts";
+import { FOREARM, Referee, solveArm, UPPER_ARM } from "../src/game/referee.ts";
+import type { WhistleKind } from "../src/game/referee.ts";
 
 function run(ref: Referee, seconds: number, ballX = 640): void {
   for (let t = 0; t < seconds; t += 1 / 60) ref.update(1 / 60, ballX);

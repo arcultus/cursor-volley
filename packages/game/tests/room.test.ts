@@ -1,14 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { FIXED_DT, RIGHT_MIN_X } from "./constants.ts";
-import { decodeSim } from "./protocol.ts";
-import type { ServerMessage, SnapshotMessage } from "./protocol.ts";
+import { FIXED_DT, RIGHT_MIN_X } from "../src/constants.ts";
+import { decodeSim } from "../src/net/protocol.ts";
+import type { ServerMessage, SnapshotMessage } from "../src/net/protocol.ts";
 import {
   generateRoomCode,
   MAX_INPUT_QUEUE,
   RATE_BURST,
   RoomEngine,
-} from "./room.ts";
-import type { RoomBroker, RoomSummary } from "./room.ts";
+} from "../src/net/room.ts";
+import type { RoomBroker, RoomSummary } from "../src/net/room.ts";
 
 const TICK_MS = FIXED_DT * 1000;
 

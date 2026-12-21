@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { FLOOR_Y } from "@cursor-volley/game";
-import { Effects, INK } from "./effects.ts";
+import { Effects, INK } from "../src/game/effects.ts";
 
 function seeded(seed: number): () => number {
   let a = seed >>> 0;

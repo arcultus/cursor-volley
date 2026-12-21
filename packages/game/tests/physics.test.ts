@@ -11,18 +11,18 @@ import {
   SERVE_COUNTDOWN_TICKS,
   START_COUNTDOWN_TICKS,
   TICK_RATE,
-} from "./constants.ts";
+} from "../src/constants.ts";
+import { POSSESSION_LIMIT_TICKS } from "../src/sim/helpers.ts";
 import {
   checkSweptStrike,
   cloneSimState,
   createSimState,
-  POSSESSION_LIMIT_TICKS,
   resolveStrike,
   resetForServe,
   startMatch,
   stepPhysics,
-} from "./physics.ts";
-import type { SimEvent, SimState, StepInput } from "./types.ts";
+} from "../src/sim/physics.ts";
+import type { SimEvent, SimState, StepInput } from "../src/types.ts";
 
 const idle = (state: SimState): StepInput => ({
   left: {

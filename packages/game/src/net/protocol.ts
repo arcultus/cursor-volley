@@ -1,6 +1,7 @@
-import { CONTROL_HISTORY, WORLD_H, WORLD_W } from "./constants.ts";
-import { createAIState, ofSide } from "./physics.ts";
-import type { Phase, Side, SimEvent, SimState, Vec2 } from "./types.ts";
+import { CONTROL_HISTORY, WORLD_H, WORLD_W } from "../constants.ts";
+import { createAIState } from "../sim/ai.ts";
+import { ofSide } from "../sim/helpers.ts";
+import type { Phase, Side, SimEvent, SimState, Vec2 } from "../types.ts";
 
 /**
  * Wire protocol between browser clients and the authoritative room server.

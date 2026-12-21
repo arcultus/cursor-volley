@@ -3,20 +3,20 @@
  * simulated, jittery, ordered (TCP-like) network with a virtual clock.
  */
 import { describe, expect, test } from "bun:test";
-import { FIXED_DT } from "./constants.ts";
-import { PredictionClient } from "./prediction.ts";
+import { FIXED_DT } from "../src/constants.ts";
+import { PredictionClient } from "../src/net/prediction.ts";
 import {
   encodeMessage,
   parseClientMessage,
   parseServerMessage,
-} from "./protocol.ts";
+} from "../src/net/protocol.ts";
 import type {
   ClientMessage,
   ServerMessage,
   SnapshotMessage,
-} from "./protocol.ts";
-import { RoomEngine } from "./room.ts";
-import type { Side, SimState } from "./types.ts";
+} from "../src/net/protocol.ts";
+import { RoomEngine } from "../src/net/room.ts";
+import type { Side, SimState } from "../src/types.ts";
 
 const TICK_MS = FIXED_DT * 1000;
 

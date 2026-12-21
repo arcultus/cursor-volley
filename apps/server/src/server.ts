@@ -7,15 +7,27 @@ import {
   sanitizeRoomCode,
   TICK_RATE,
 } from "@cursor-volley/game";
+import type { MatchCompleteInfo } from "@cursor-volley/game";
+import {
+  buildCookie,
+  OAuthManager,
+  parseProviderId,
+  readCookie,
+  SESSION_COOKIE_NAME,
+} from "./auth.ts";
 import type { SocketData } from "./broker.ts";
 import type { ServerConfig } from "./config.ts";
+import { AppDatabase } from "./db.ts";
+import type { UserRecord } from "./db.ts";
 import { RoomManager } from "./rooms.ts";
+import type { ManagedRoom } from "./rooms.ts";
 
-export const SERVER_VERSION = "0.3.0";
+export const SERVER_VERSION = "0.4.0";
 
 export interface RunningServer {
   readonly server: Bun.Server<SocketData>;
   readonly rooms: RoomManager;
+  readonly db: AppDatabase;
   stop(): Promise<void>;
 }
 
@@ -47,8 +59,67 @@ class WindowLimiter {
   }
 }
 
+const SESSION_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
+
 export function startServer(config: ServerConfig): RunningServer {
-  const rooms = new RoomManager(config.maxRooms);
+  const db = new AppDatabase(config.sqlitePath);
+  const oauth = new OAuthManager(
+    config.oauth,
+    config.publicBaseUrl,
+    config.cookieSecure,
+  );
+
+  const recordMatchStats = (
+    room: ManagedRoom,
+    info: MatchCompleteInfo,
+  ): void => {
+    const playedAt = Date.now();
+    const leftUser = info.leftPeerId
+      ? room.peerUsers.get(info.leftPeerId)
+      : undefined;
+    const rightUser = info.rightPeerId
+      ? room.peerUsers.get(info.rightPeerId)
+      : undefined;
+    // Do not record self-play if the same account somehow joins both seats.
+    if (leftUser && rightUser && leftUser === rightUser) return;
+
+    if (leftUser) {
+      db.recordOnlineMatch(
+        leftUser,
+        info.leftStats,
+        {
+          playedAt,
+          opponentName: info.rightName,
+          myScore: info.scores.left,
+          opponentScore: info.scores.right,
+          won: info.winner === "left",
+          longestRally: info.longestRally,
+          durationSeconds: info.durationSeconds,
+          mode: "online",
+        },
+        playedAt,
+      );
+    }
+    if (rightUser) {
+      db.recordOnlineMatch(
+        rightUser,
+        info.rightStats,
+        {
+          playedAt,
+          opponentName: info.leftName,
+          myScore: info.scores.right,
+          opponentScore: info.scores.left,
+          won: info.winner === "right",
+          longestRally: info.longestRally,
+          durationSeconds: info.durationSeconds,
+          mode: "online",
+        },
+        playedAt,
+      );
+    }
+  };
+
+  const rooms = new RoomManager(config.maxRooms, recordMatchStats);
   const createLimiter = new WindowLimiter(config.roomCreatesPerMinute, 60_000);
   const allowAnyOrigin = config.allowedOrigins.length === 0;
   const decoder = new TextDecoder();
@@ -61,11 +132,30 @@ export function startServer(config: ServerConfig): RunningServer {
     return null;
   }
 
+  function clientIp(
+    request: Request,
+    bunServer: Bun.Server<SocketData>,
+  ): string {
+    const forwarded = config.clientIpHeader
+      ? request.headers.get(config.clientIpHeader)?.split(",")[0]?.trim()
+      : undefined;
+    return forwarded || (bunServer.requestIP(request)?.address ?? "unknown");
+  }
+
+  function sessionUser(request: Request): UserRecord | null {
+    const token = readCookie(request, SESSION_COOKIE_NAME);
+    if (!token) return null;
+    const user = db.getUserBySessionToken(token, Date.now());
+    if (!user || user.banned) return null;
+    return user;
+  }
+
   function respond(
     request: Request,
     data: unknown,
     status = 200,
     extraHeaders?: Record<string, string>,
+    cookies?: readonly string[],
   ): Response {
     const headers = new Headers({
       "cache-control": "no-store",
@@ -75,30 +165,56 @@ export function startServer(config: ServerConfig): RunningServer {
     const origin = allowedOrigin(request);
     if (origin) {
       headers.set("access-control-allow-origin", origin);
-      headers.set("access-control-allow-methods", "GET, POST, OPTIONS");
+      headers.set(
+        "access-control-allow-methods",
+        "GET, POST, PATCH, DELETE, OPTIONS",
+      );
       headers.set("access-control-allow-headers", "content-type");
+      if (origin !== "*") {
+        headers.set("access-control-allow-credentials", "true");
+      }
       headers.set("vary", "origin");
+    }
+    if (cookies) {
+      for (const cookie of cookies) headers.append("set-cookie", cookie);
     }
     if (data === null) return new Response(null, { status, headers });
     return Response.json(data, { status, headers });
   }
 
+  function redirectResponse(
+    location: string,
+    cookies?: readonly string[],
+  ): Response {
+    const headers = new Headers({
+      location,
+      "cache-control": "no-store",
+    });
+    if (cookies) {
+      for (const cookie of cookies) headers.append("set-cookie", cookie);
+    }
+    return new Response(null, { status: 302, headers });
+  }
+
   const server = Bun.serve<SocketData>({
     hostname: config.host,
     port: config.port,
-    fetch(request, bunServer) {
+    async fetch(request, bunServer) {
       const url = new URL(request.url);
       const now = monotonicNow();
 
       if (request.method === "OPTIONS") return respond(request, null, 204);
 
       if (request.method === "GET" && url.pathname === "/health") {
+        const lobby = rooms.getLobbyStats(now);
         return respond(request, {
           status: "ok",
           service: "cursor-volley-server",
           version: SERVER_VERSION,
           tickRate: TICK_RATE,
           rooms: rooms.count,
+          onlinePlayers: lobby.onlinePlayers,
+          waitingPublicRooms: lobby.waitingPublicRooms,
         });
       }
 
@@ -107,20 +223,205 @@ export function startServer(config: ServerConfig): RunningServer {
           service: "cursor-volley-server",
           version: SERVER_VERSION,
           health: "/health",
+          lobby: "/api/lobby",
           createRoom: "POST /api/rooms",
+          matchmake: "POST /api/matchmake",
           websocket: "/ws?room=CODE&name=NAME",
         });
       }
+
+      if (request.method === "GET" && url.pathname === "/api/lobby") {
+        return respond(request, rooms.getLobbyStats(now));
+      }
+
+      // -----------------------------------------------------------------------
+      // Auth & Profile API
+
+      if (request.method === "GET" && url.pathname === "/api/auth/providers") {
+        return respond(request, { providers: oauth.enabledProviders() });
+      }
+
+      if (
+        request.method === "GET" &&
+        url.pathname.startsWith("/api/auth/") &&
+        !url.pathname.endsWith("/callback")
+      ) {
+        const providerRaw = url.pathname.slice("/api/auth/".length);
+        const provider = parseProviderId(providerRaw);
+        if (!provider) {
+          return respond(request, { error: "Unknown auth provider" }, 404);
+        }
+        try {
+          const started = await oauth.beginLogin(provider, Date.now());
+          if (!started) {
+            return respond(
+              request,
+              { error: "This sign-in provider is not configured." },
+              404,
+            );
+          }
+          return redirectResponse(started.redirectUrl, [started.bindCookie]);
+        } catch {
+          return redirectResponse(`${config.publicBaseUrl}/?authError=start`);
+        }
+      }
+
+      if (
+        request.method === "GET" &&
+        url.pathname.startsWith("/api/auth/") &&
+        url.pathname.endsWith("/callback")
+      ) {
+        const providerRaw = url.pathname.slice(
+          "/api/auth/".length,
+          -"/callback".length,
+        );
+        const provider = parseProviderId(providerRaw);
+        if (!provider) {
+          return redirectResponse(
+            `${config.publicBaseUrl}/?authError=provider`,
+            [oauth.clearBindCookie()],
+          );
+        }
+        try {
+          const identity = await oauth.finishLogin(
+            provider,
+            url,
+            request,
+            Date.now(),
+          );
+          if (!identity) {
+            return redirectResponse(
+              `${config.publicBaseUrl}/?authError=failed`,
+              [oauth.clearBindCookie()],
+            );
+          }
+          const user = db.upsertOAuthUser(
+            identity.provider,
+            identity.providerUserId,
+            identity.suggestedName,
+            Date.now(),
+          );
+          if (user.banned) {
+            return redirectResponse(
+              `${config.publicBaseUrl}/?authError=banned`,
+              [oauth.clearBindCookie()],
+            );
+          }
+          const sessionToken = db.createSession(user.id, Date.now());
+          const sessionCookie = buildCookie(SESSION_COOKIE_NAME, sessionToken, {
+            maxAgeSeconds: SESSION_MAX_AGE_SECONDS,
+            secure: config.cookieSecure,
+          });
+          return redirectResponse(`${config.publicBaseUrl}/`, [
+            sessionCookie,
+            oauth.clearBindCookie(),
+          ]);
+        } catch {
+          return redirectResponse(`${config.publicBaseUrl}/?authError=failed`, [
+            oauth.clearBindCookie(),
+          ]);
+        }
+      }
+
+      if (request.method === "POST" && url.pathname === "/api/auth/logout") {
+        if (!allowedOrigin(request)) {
+          return respond(request, { error: "Origin not allowed" }, 403);
+        }
+        const token = readCookie(request, SESSION_COOKIE_NAME);
+        if (token) db.deleteSession(token);
+        const clear = buildCookie(SESSION_COOKIE_NAME, "", {
+          maxAgeSeconds: 0,
+          secure: config.cookieSecure,
+        });
+        return respond(request, { ok: true }, 200, undefined, [clear]);
+      }
+
+      if (request.method === "GET" && url.pathname === "/api/me") {
+        const user = sessionUser(request);
+        const providers = oauth.enabledProviders();
+        if (!user) {
+          return respond(request, { user: null, providers });
+        }
+        const profile = db.getUserProfile(user.id);
+        if (!profile) {
+          return respond(request, { user: null, providers });
+        }
+        return respond(request, {
+          user: {
+            id: profile.user.id,
+            provider: profile.user.provider,
+            displayName: profile.user.displayName,
+            createdAt: profile.user.createdAt,
+          },
+          stats: profile.stats,
+          history: profile.history,
+          providers,
+        });
+      }
+
+      if (request.method === "PATCH" && url.pathname === "/api/me") {
+        if (!allowedOrigin(request)) {
+          return respond(request, { error: "Origin not allowed" }, 403);
+        }
+        const user = sessionUser(request);
+        if (!user) {
+          return respond(request, { error: "Sign in required" }, 401);
+        }
+        let rawName = "";
+        try {
+          const parsed: unknown = await request.json();
+          if (
+            typeof parsed === "object" &&
+            parsed !== null &&
+            "displayName" in parsed &&
+            typeof parsed.displayName === "string"
+          ) {
+            rawName = parsed.displayName;
+          }
+        } catch {
+          return respond(request, { error: "Invalid JSON body" }, 400);
+        }
+        const updated = db.updateDisplayName(user.id, rawName);
+        if (!updated) {
+          return respond(request, { error: "Account not found" }, 404);
+        }
+        return respond(request, {
+          user: {
+            id: updated.id,
+            provider: updated.provider,
+            displayName: updated.displayName,
+            createdAt: updated.createdAt,
+          },
+        });
+      }
+
+      if (request.method === "DELETE" && url.pathname === "/api/me") {
+        if (!allowedOrigin(request)) {
+          return respond(request, { error: "Origin not allowed" }, 403);
+        }
+        const user = sessionUser(request);
+        if (!user) {
+          return respond(request, { error: "Sign in required" }, 401);
+        }
+        db.deleteUser(user.id);
+        const clear = buildCookie(SESSION_COOKIE_NAME, "", {
+          maxAgeSeconds: 0,
+          secure: config.cookieSecure,
+        });
+        return respond(request, { ok: true }, 200, undefined, [clear]);
+      }
+
+      // -----------------------------------------------------------------------
+      // Rooms & Quick Match API
 
       if (request.method === "POST" && url.pathname === "/api/rooms") {
         if (!allowedOrigin(request)) {
           return respond(request, { error: "Origin not allowed" }, 403);
         }
-        const forwarded = config.clientIpHeader
-          ? request.headers.get(config.clientIpHeader)?.split(",")[0]?.trim()
-          : undefined;
-        const ip =
-          forwarded || (bunServer.requestIP(request)?.address ?? "unknown");
+        const ip = clientIp(request, bunServer);
+        if (db.isIpBanned(ip)) {
+          return respond(request, { error: "Access denied." }, 403);
+        }
         if (!createLimiter.allow(ip, now)) {
           return respond(
             request,
@@ -129,7 +430,7 @@ export function startServer(config: ServerConfig): RunningServer {
             { "retry-after": "60" },
           );
         }
-        const created = rooms.createRoom(now);
+        const created = rooms.createRoom(now, false);
         if (!created) {
           return respond(
             request,
@@ -137,40 +438,84 @@ export function startServer(config: ServerConfig): RunningServer {
             503,
           );
         }
-        return respond(request, created.engine.getSummary(now), 201);
+        return respond(
+          request,
+          { ...created.engine.getSummary(now), public: false },
+          201,
+        );
+      }
+
+      if (request.method === "POST" && url.pathname === "/api/matchmake") {
+        if (!allowedOrigin(request)) {
+          return respond(request, { error: "Origin not allowed" }, 403);
+        }
+        const ip = clientIp(request, bunServer);
+        if (db.isIpBanned(ip)) {
+          return respond(request, { error: "Access denied." }, 403);
+        }
+        if (!createLimiter.allow(ip, now)) {
+          return respond(
+            request,
+            { error: "Too many matchmaking requests. Try again in a minute." },
+            429,
+            { "retry-after": "60" },
+          );
+        }
+        const result = rooms.findOrCreatePublicRoom(now);
+        if (!result) {
+          return respond(
+            request,
+            { error: "The server is full right now." },
+            503,
+          );
+        }
+        return respond(
+          request,
+          {
+            ...result.room.engine.getSummary(now),
+            public: true,
+            matched: result.matched,
+          },
+          result.matched ? 200 : 201,
+        );
       }
 
       if (request.method === "GET" && url.pathname.startsWith("/api/rooms/")) {
         const code = sanitizeRoomCode(url.pathname.slice("/api/rooms/".length));
         if (!code) return respond(request, { error: "Invalid room code" }, 400);
-        const summary = rooms.getSummary(code, now);
-        if (!summary) return respond(request, { error: "Room not found" }, 404);
-        return respond(request, summary);
+        const managed = rooms.getRoom(code);
+        if (!managed) return respond(request, { error: "Room not found" }, 404);
+        return respond(request, {
+          ...managed.engine.getSummary(now),
+          public: managed.isPublic,
+        });
       }
 
       if (url.pathname === "/ws") {
-        // Browsers always send Origin on WebSocket upgrades; refusing unknown
-        // origins stops other sites from opening sockets as your visitors.
         if (!allowedOrigin(request)) {
           return respond(request, { error: "Origin not allowed" }, 403);
+        }
+        const ip = clientIp(request, bunServer);
+        if (db.isIpBanned(ip)) {
+          return respond(request, { error: "Access denied." }, 403);
         }
         const roomCode = sanitizeRoomCode(url.searchParams.get("room") ?? "");
         if (!roomCode) {
           return respond(request, { error: "Invalid room code" }, 400);
         }
-        // Rooms only exist once created through POST /api/rooms, so random
-        // codes cannot be used to spin up rooms.
         const room = rooms.getRoom(roomCode);
         if (!room) return respond(request, { error: "Room not found" }, 404);
         if (room.engine.playerCount >= 2) {
           return respond(request, { error: "This room is full." }, 409);
         }
-        const name = sanitizePlayerName(url.searchParams.get("name"), "Player");
+        const authed = sessionUser(request);
+        const queryName = url.searchParams.get("name");
+        const name = authed
+          ? authed.displayName
+          : sanitizePlayerName(queryName, "Player");
         const peerId = crypto.randomUUID();
-        // Bun.serve() upgrade() is HTTP/1.1-only; WebSockets over HTTP/2 or
-        // HTTP/3 must be terminated at a reverse proxy in front of this server.
         const upgraded = bunServer.upgrade(request, {
-          data: { roomCode, peerId, name },
+          data: { roomCode, peerId, name, userId: authed?.id ?? null },
         });
         if (upgraded) return undefined;
         return respond(
@@ -185,17 +530,19 @@ export function startServer(config: ServerConfig): RunningServer {
     websocket: {
       maxPayloadLength: MAX_CLIENT_MESSAGE_BYTES * 4,
       idleTimeout: 30,
-      // Snapshots are tiny and frequent; compression only adds latency.
       perMessageDeflate: false,
       open(ws) {
-        const { roomCode, peerId, name } = ws.data;
+        const { roomCode, peerId, name, userId } = ws.data;
         const managed = rooms.getRoom(roomCode);
         if (!managed) {
           ws.close(1008, "room_gone");
           return;
         }
+        const now = monotonicNow();
+        rooms.consumeReservation(managed, now);
         managed.broker.register(peerId, ws);
-        const result = managed.engine.join(peerId, name, monotonicNow());
+        if (userId) managed.peerUsers.set(peerId, userId);
+        const result = managed.engine.join(peerId, name, now);
         if (!result.ok) {
           ws.send(
             encodeMessage({
@@ -204,6 +551,7 @@ export function startServer(config: ServerConfig): RunningServer {
               message: result.message,
             }),
           );
+          managed.peerUsers.delete(peerId);
           managed.broker.unregister(peerId);
           ws.close(1008, result.code);
         }
@@ -227,6 +575,7 @@ export function startServer(config: ServerConfig): RunningServer {
       close(ws) {
         const managed = rooms.getRoom(ws.data.roomCode);
         if (!managed) return;
+        managed.peerUsers.delete(ws.data.peerId);
         managed.engine.leave(ws.data.peerId, monotonicNow());
         managed.broker.unregister(ws.data.peerId);
       },
@@ -244,6 +593,8 @@ export function startServer(config: ServerConfig): RunningServer {
     rooms.tickAll(now);
     if (now - lastSweep > 60_000) {
       createLimiter.sweep(now);
+      oauth.sweep(Date.now());
+      db.pruneExpiredSessions(Date.now());
       lastSweep = now;
     }
     nextAt += tickMs;
@@ -255,10 +606,12 @@ export function startServer(config: ServerConfig): RunningServer {
   return {
     server,
     rooms,
+    db,
     async stop() {
       if (timer !== null) clearTimeout(timer);
       timer = null;
       await server.stop(true);
+      db.close();
     },
   };
 }

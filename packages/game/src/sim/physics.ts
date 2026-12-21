@@ -7,22 +7,13 @@ import {
   FLOOR_Y,
   GHOST_TICKS,
   GRAVITY,
-  LEFT_MAX_X,
-  LEFT_MIN_X,
   MAX_BALL_SPEED,
   MAX_SWING_SPEED,
   NET_HALF_W,
   NET_TOP_Y,
   NET_X,
-  POSSESSION_LIMIT_S,
   POWER_BALL_SPEED,
-  POWER_COOLDOWN_TICKS,
-  POWER_DASH_SPEED,
-  POWER_DASH_TICKS,
-  RIGHT_MAX_X,
-  RIGHT_MIN_X,
   SERVE_COUNTDOWN_TICKS,
-  SERVE_INSET_X,
   START_COUNTDOWN_TICKS,
   STRIKER_FOLLOW_RATE,
   STRIKER_MAX_Y,
@@ -33,21 +24,37 @@ import {
   WALL_RIGHT,
   WIN_SCORE,
   WORLD_W,
-} from "./constants.ts";
-import type { DifficultyConfig } from "./constants.ts";
+} from "../constants.ts";
 import type {
-  AIState,
   BallState,
   ControlState,
   Driver,
   EmitEvent,
-  PredictionPoint,
   Side,
   SimState,
   StepInput,
   StrikeHit,
   StrikerState,
-} from "./types.ts";
+} from "../types.ts";
+import {
+  createAIState,
+  predictBall,
+  resetAIForServe,
+  updateAIStriker,
+} from "./ai.ts";
+import {
+  clamp,
+  ofSide,
+  opposite,
+  POSSESSION_LIMIT_TICKS,
+  serveX,
+  sideMaxX,
+  sideMinX,
+  sideOfX,
+  simTime,
+  startDash,
+  stepDash,
+} from "./helpers.ts";
 
 const SIDES: readonly Side[] = ["left", "right"];
 const NEVER = -1_000_000;
@@ -55,53 +62,6 @@ const SERVE_BALL_Y = 395;
 /** Where strikers wait at the start of a match: clear of the serve ball. */
 const PARK_X = 285;
 const PARK_Y = 490;
-
-/** X of the floating serve ball for `server`: back by its wall. */
-export function serveX(server: Side): number {
-  return server === "left" ? SERVE_INSET_X : WORLD_W - SERVE_INSET_X;
-}
-/** Ticks the ball may stay on one side (or on an untouched serve). */
-export const POSSESSION_LIMIT_TICKS = Math.round(POSSESSION_LIMIT_S / FIXED_DT);
-
-/** Seconds left on the possession clock before the holder concedes. */
-export function possessionSecondsLeft(state: SimState): number {
-  return Math.max(0, POSSESSION_LIMIT_TICKS - state.possessionTicks) * FIXED_DT;
-}
-
-export function clamp(v: number, min: number, max: number): number {
-  return v < min ? min : v > max ? max : v;
-}
-
-/**
- * `rec[side]` without a computed key. Reads through a computed key hide which
- * field is meant, which forces the AOT compiler onto a slow generic path in
- * the per-tick hot loop.
- */
-export function ofSide<T>(rec: Readonly<Record<Side, T>>, side: Side): T {
-  return side === "left" ? rec.left : rec.right;
-}
-
-export function opposite(side: Side): Side {
-  return side === "left" ? "right" : "left";
-}
-
-export function sideMinX(side: Side): number {
-  return side === "left" ? LEFT_MIN_X : RIGHT_MIN_X;
-}
-
-export function sideMaxX(side: Side): number {
-  return side === "left" ? LEFT_MAX_X : RIGHT_MAX_X;
-}
-
-/** Which half of the court an x coordinate belongs to. */
-export function sideOfX(x: number): Side {
-  return x < NET_X ? "left" : "right";
-}
-
-/** Simulation time in seconds, derived from the integer tick. */
-export function simTime(state: SimState): number {
-  return state.tick * FIXED_DT;
-}
 
 function createStriker(side: Side, x: number, y: number): StrikerState {
   return {
@@ -121,22 +81,6 @@ function createStriker(side: Side, x: number, y: number): StrikerState {
 
 function createControl(x: number, y: number): ControlState {
   return { targetX: x, targetY: y, history: [], powerHeld: false };
-}
-
-export function createAIState(targetX = 0, targetY = 0): AIState {
-  return {
-    targetX,
-    targetY,
-    thinkTimer: 0,
-    noiseX: 0,
-    noiseY: 0,
-    servePhase: 0,
-    serveTimer: 0,
-    wantSpike: false,
-    swingCommit: 0,
-    swingVecX: 0,
-    swingVecY: 0,
-  };
 }
 
 export interface CreateSimOptions {
@@ -246,10 +190,7 @@ export function resetForServe(
   clearGhost(ball);
 
   for (const side of SIDES) {
-    const ai = ofSide(state.ai, side);
-    ai.servePhase = 0;
-    ai.serveTimer = 0;
-    ai.swingCommit = 0;
+    resetAIForServe(ofSide(state.ai, side));
   }
 
   emit?.({ kind: "serve", server });
@@ -303,358 +244,8 @@ function scorePoint(
   emit?.({ kind: "score", scorer, reason, x: state.ball.x });
 }
 
-/** Ballistic preview of the ball (ignores strikers); used by the AI. */
-export function predictBall(
-  ball: BallState,
-  maxTime = 1.65,
-): PredictionPoint[] {
-  const dt = FIXED_DT;
-  let px = ball.x;
-  let py = ball.y;
-  let pvx = ball.vx;
-  let pvy = ball.vy;
-  const pspin = ball.spin;
-  const pts: PredictionPoint[] = [];
-
-  for (let t = dt; t <= maxTime; t += dt) {
-    const ax = pspin * pvy * 0.0042;
-    const ay = GRAVITY - pspin * pvx * 0.0042;
-    pvx += ax * dt;
-    pvy += ay * dt;
-    px += pvx * dt;
-    py += pvy * dt;
-
-    if (px - BALL_R < WALL_LEFT) {
-      px = WALL_LEFT + BALL_R;
-      pvx = Math.abs(pvx) * 0.72;
-    } else if (px + BALL_R > WALL_RIGHT) {
-      px = WALL_RIGHT - BALL_R;
-      pvx = -Math.abs(pvx) * 0.72;
-    }
-
-    if (py + BALL_R > NET_TOP_Y && py < FLOOR_Y) {
-      const dx = px - NET_X;
-      if (Math.abs(dx) < BALL_R + NET_HALF_W) {
-        if (py < NET_TOP_Y + 6) {
-          py = NET_TOP_Y - BALL_R;
-          pvy = -Math.abs(pvy) * 0.55;
-        } else {
-          px = NET_X + Math.sign(dx || 1) * (BALL_R + NET_HALF_W);
-          pvx = -pvx * 0.68;
-        }
-      }
-    }
-
-    pts.push({ t, x: px, y: py, vx: pvx, vy: pvy });
-    if (py + BALL_R >= FLOOR_Y) break;
-  }
-  return pts;
-}
-
-function updateAIStriker(
-  state: SimState,
-  side: Side,
-  cfg: DifficultyConfig,
-  frozen = false,
-  emit?: EmitEvent,
-): void {
-  const dt = FIXED_DT;
-  const striker = ofSide(state.strikers, side);
-  const ai = ofSide(state.ai, side);
-  const isRight = side === "right";
-  const minX = sideMinX(side);
-  const maxX = sideMaxX(side);
-  const homeX = isRight ? 905 : 375;
-  const homeY = 456;
-  const { ball } = state;
-  const time = simTime(state);
-
-  if (striker.dashTicks > 0) {
-    if (!frozen) stepDash(striker, minX, maxX);
-    const control = ofSide(state.controls, side);
-    control.targetX = striker.x;
-    control.targetY = striker.y;
-    return;
-  }
-
-  if (state.phase === "serve" && state.server === side) {
-    if (ai.servePhase === 0 && ai.serveTimer === 0) {
-      ai.noiseX = (Math.random() - 0.5) * 2 * cfg.predNoise;
-      ai.noiseY = (Math.random() - 0.5) * cfg.predNoise;
-    }
-    ai.serveTimer += dt;
-    if (ai.servePhase === 0) {
-      ai.targetX = ball.x + (isRight ? 46 : -46);
-      ai.targetY = ball.y + 42;
-      if (ai.serveTimer > 0.52) {
-        ai.servePhase = 1;
-        ai.serveTimer = 0.0001;
-      }
-    } else if (ai.servePhase === 1) {
-      ai.targetX = ball.x + (isRight ? 76 : -76);
-      ai.targetY = ball.y + 50;
-      if (ai.serveTimer > 0.18) {
-        ai.servePhase = 2;
-        ai.serveTimer = 0.0001;
-      }
-    } else {
-      ai.targetX = ball.x + (isRight ? -28 : 28);
-      ai.targetY = ball.y - 24;
-    }
-  } else if (state.phase === "scored" || state.phase === "over") {
-    ai.targetX = homeX;
-    ai.targetY = homeY + Math.sin(time * 2) * 8;
-  } else if (ai.swingCommit > 0) {
-    ai.swingCommit -= dt;
-    ai.targetX += ai.swingVecX * dt * 0.5;
-    ai.targetY += ai.swingVecY * dt * 0.5;
-  } else {
-    ai.thinkTimer -= dt;
-    if (ai.thinkTimer <= 0) {
-      ai.thinkTimer = cfg.reactionDelay;
-      const traj = predictBall(ball, 1.7);
-
-      let chosen: PredictionPoint | null = null;
-      let wantSpike = false;
-
-      for (const p of traj) {
-        const onMySide = isRight ? p.x > NET_X + 24 : p.x < NET_X - 24;
-        if (!onMySide) continue;
-
-        if (
-          p.y < NET_TOP_Y - 34 &&
-          Math.abs(p.x - NET_X) < 360 &&
-          p.vy > -240 &&
-          Math.random() < cfg.spikeChance
-        ) {
-          chosen = p;
-          wantSpike = true;
-          break;
-        }
-
-        if (p.vy > -40 && p.y >= 300 && p.y <= FLOOR_Y - 36) {
-          chosen = p;
-          break;
-        }
-      }
-
-      const last = traj[traj.length - 1];
-      if (!chosen && last) {
-        const lastOnMySide = isRight
-          ? last.x > NET_X + 12
-          : last.x < NET_X - 12;
-        if (lastOnMySide) chosen = last;
-      }
-
-      const ballOnMySide = isRight ? ball.x > NET_X : ball.x < NET_X;
-      if (chosen && (ballOnMySide || chosen.t < 0.88)) {
-        ai.wantSpike = wantSpike;
-        const dir = isRight ? 1 : -1;
-        ai.targetX = chosen.x + dir * (wantSpike ? 34 : 20) + ai.noiseX;
-        ai.targetY = chosen.y + (wantSpike ? -16 : 26) + ai.noiseY;
-      } else {
-        ai.wantSpike = false;
-        const watchShift = (ball.x - NET_X) * 0.14;
-        const forwardBias = ball.y < 220 ? (isRight ? -55 : 55) : 0;
-        ai.targetX = homeX + forwardBias + clamp(watchShift, -75, 75);
-        ai.targetY = homeY + Math.sin(time * 2.6 + (isRight ? 1.4 : 0)) * 9;
-      }
-    }
-
-    const ballOnMySide = isRight ? ball.x > NET_X + 18 : ball.x < NET_X - 18;
-    const dist = Math.hypot(ball.x - striker.x, ball.y - striker.y);
-    const readyToHit = (state.tick - ofSide(ball.lastHitTick, side)) * dt > 0.2;
-
-    // Stalling guard: an AI never holds the ball long enough to lose to the
-    // possession clock — past half the limit it always plays it over.
-    const mustPass = state.possessionTicks > POSSESSION_LIMIT_TICKS * 0.5;
-
-    if (
-      ballOnMySide &&
-      readyToHit &&
-      dist < 130 &&
-      state.phase === "rally" &&
-      !headingOver(state, side)
-    ) {
-      // Power push: when it is ready and a straight smash through the ball
-      // would clear the net, sometimes take it instead of a normal swing.
-      if (
-        !frozen &&
-        striker.powerCooldown <= 0 &&
-        Math.random() < cfg.powerChance &&
-        powerLineClears(state, side)
-      ) {
-        startDash(state, side, ball.x - striker.x, ball.y - striker.y, emit);
-        ai.swingCommit = 0;
-        return;
-      }
-      const distFromNet = Math.abs(ball.x - NET_X);
-      const highEnoughToSpike = ball.y < NET_TOP_Y - 52 && distFromNet < 340;
-      const deepBack = isRight ? ball.x > WORLD_W - 250 : ball.x < 250;
-      const tooLow = ball.y > FLOOR_Y - 125;
-      const opponentX = ofSide(state.strikers, opposite(side)).x;
-      const dir = isRight ? -1 : 1;
-
-      const aimTargetX = isRight
-        ? opponentX < 320
-          ? 500
-          : 175
-        : opponentX > 960
-          ? 780
-          : 1105;
-
-      if ((ai.wantSpike || highEnoughToSpike) && !deepBack && !tooLow) {
-        const dxAim = aimTargetX - ball.x;
-        const horizMag = clamp(Math.abs(dxAim) * 1.45 + 340, 620, 1080);
-        const clearMargin = NET_TOP_Y - ball.y;
-        const downward =
-          clearMargin > 125 || (distFromNet < 185 && clearMargin > 75)
-            ? 330
-            : clearMargin > 80
-              ? 85
-              : -130;
-        const toBallX = ball.x - striker.x;
-        const toBallY = ball.y - striker.y;
-        ai.targetX = ball.x + dir * 24;
-        ai.targetY = ball.y + (downward > 0 ? 18 : -10);
-        ai.swingVecX = (dir * horizMag * 0.72 + toBallX * 4.5) * cfg.swingPower;
-        ai.swingVecY = (downward * 0.78 + toBallY * 4.2) * cfg.swingPower;
-        ai.swingCommit = 0.13;
-      } else if (
-        !mustPass &&
-        (deepBack ||
-          tooLow ||
-          (ball.y > NET_TOP_Y - 18 &&
-            distFromNet > 260 &&
-            Math.abs(ball.vy) > 420))
-      ) {
-        // Set: pop the ball up and forward to play it again.
-        ai.targetX = ball.x + dir * 10;
-        ai.targetY = ball.y - 26;
-        ai.swingVecX = dir * (deepBack ? 290 : 180) * cfg.swingPower;
-        ai.swingVecY = -880 * cfg.swingPower;
-        ai.swingCommit = 0.11;
-      } else {
-        const isDrop = isRight ? aimTargetX > 400 : aimTargetX < 880;
-        const reach = mustPass ? 1.25 : 1;
-        ai.targetX = ball.x + dir * 22;
-        ai.targetY = ball.y - 30;
-        ai.swingVecX = dir * (isDrop ? 470 : 680) * cfg.swingPower * reach;
-        ai.swingVecY = (isDrop ? -760 : -620) * cfg.swingPower;
-        ai.swingCommit = 0.12;
-      }
-    }
-  }
-
-  const tx = clamp(ai.targetX, minX, maxX);
-  const ty = clamp(ai.targetY, STRIKER_MIN_Y, STRIKER_MAX_Y);
-
-  let desiredVx = (tx - striker.x) * cfg.accel;
-  let desiredVy = (ty - striker.y) * cfg.accel;
-
-  if (ai.swingCommit > 0) {
-    desiredVx = ai.swingVecX;
-    desiredVy = ai.swingVecY;
-  }
-
-  const spd = Math.hypot(desiredVx, desiredVy);
-  const isServing = state.phase === "serve" && state.server === side;
-  const maxSpd = isServing
-    ? ai.servePhase === 2
-      ? Math.min(cfg.maxSpeed * 0.72, 680)
-      : 460
-    : ai.swingCommit > 0
-      ? cfg.maxSpeed * 1.24
-      : cfg.maxSpeed;
-  if (spd > maxSpd) {
-    desiredVx = (desiredVx / spd) * maxSpd;
-    desiredVy = (desiredVy / spd) * maxSpd;
-  }
-
-  const blend = clamp(22 * dt, 0, 1);
-  striker.vx += (desiredVx - striker.vx) * blend;
-  striker.vy += (desiredVy - striker.vy) * blend;
-
-  striker.x = clamp(striker.x + striker.vx * dt, minX, maxX);
-  striker.y = clamp(striker.y + striker.vy * dt, STRIKER_MIN_Y, STRIKER_MAX_Y);
-
-  // Keep the control state in sync so a mid-match switch to pointer control
-  // (or a reconnect) starts from where the striker actually is.
-  const control = ofSide(state.controls, side);
-  control.targetX = striker.x;
-  control.targetY = striker.y;
-  control.history.length = 0;
-}
-
 /** Per-tick easing factor of a pointer-driven striker toward its target. */
 export const FOLLOW_PER_TICK = 1 - Math.exp(-STRIKER_FOLLOW_RATE * FIXED_DT);
-
-/**
- * True when `side` just played the ball and it is already on its way over
- * the net: a bot leaves it alone instead of chasing it and knocking it back.
- */
-function headingOver(state: SimState, side: Side): boolean {
-  if (state.lastSideHit !== side) return false;
-  const { ball } = state;
-  const towardNet = side === "left" ? ball.vx > 60 : ball.vx < -60;
-  if (!towardNet) return false;
-  for (const p of predictBall(ball, 1.6)) {
-    if (side === "left" ? p.x > NET_X + BALL_R : p.x < NET_X - BALL_R) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/** Move a dashing striker one tick along its straight line. */
-function stepDash(striker: StrikerState, minX: number, maxX: number): void {
-  const dt = FIXED_DT;
-  const nextX = striker.x + striker.dashX * POWER_DASH_SPEED * dt;
-  const nextY = striker.y + striker.dashY * POWER_DASH_SPEED * dt;
-  const cx = clamp(nextX, minX, maxX);
-  const cy = clamp(nextY, STRIKER_MIN_Y, STRIKER_MAX_Y);
-  // Ran into the net, a wall or the floor: this is the last dash tick.
-  if (cx !== nextX || cy !== nextY) striker.dashTicks = 1;
-  striker.x = cx;
-  striker.y = cy;
-  striker.vx = striker.dashX * POWER_DASH_SPEED;
-  striker.vy = striker.dashY * POWER_DASH_SPEED;
-}
-
-/**
- * Would a power push straight from the striker through the ball's centre
- * clear the net and come down on the other side? The bot only smashes then.
- */
-function powerLineClears(state: SimState, side: Side): boolean {
-  const striker = ofSide(state.strikers, side);
-  const { ball } = state;
-  const dx = ball.x - striker.x;
-  const dy = ball.y - striker.y;
-  const mag = Math.hypot(dx, dy);
-  if (mag < 1e-3) return false;
-  const facing = side === "left" ? 1 : -1;
-  if ((dx / mag) * facing < 0.35) return false;
-  const path = predictBall(
-    {
-      ...ball,
-      vx: (dx / mag) * POWER_BALL_SPEED,
-      vy: (dy / mag) * POWER_BALL_SPEED,
-      spin: 0,
-    },
-    1.4,
-  );
-  let crossed = false;
-  for (const p of path) {
-    const past = side === "left" ? p.x > NET_X : p.x < NET_X;
-    if (!crossed && past) {
-      if (p.y > NET_TOP_Y - BALL_R - 6) return false;
-      crossed = true;
-    }
-  }
-  const last = path[path.length - 1];
-  if (!crossed || !last) return false;
-  return side === "left" ? last.x > NET_X : last.x < NET_X;
-}
 
 /** Start a power dash if the button was just pressed and it is ready. */
 function maybeStartDash(
@@ -676,32 +267,6 @@ function maybeStartDash(
     dy = state.ball.y - striker.y;
   }
   startDash(state, side, dx, dy, emit);
-}
-
-/** Launch a power dash along (`dx`, `dy`) and start the cooldown. */
-function startDash(
-  state: SimState,
-  side: Side,
-  rawDx: number,
-  rawDy: number,
-  emit?: EmitEvent,
-): void {
-  const striker = ofSide(state.strikers, side);
-  let dx = rawDx;
-  let dy = rawDy;
-  const mag = Math.hypot(dx, dy);
-  if (mag < 1e-3) {
-    dx = side === "left" ? 1 : -1;
-    dy = 0;
-  } else {
-    dx /= mag;
-    dy /= mag;
-  }
-  striker.dashTicks = POWER_DASH_TICKS;
-  striker.dashX = dx;
-  striker.dashY = dy;
-  striker.powerCooldown = POWER_COOLDOWN_TICKS;
-  emit?.({ kind: "dash", side, x: striker.x, y: striker.y, dx, dy });
 }
 
 /**
@@ -966,9 +531,56 @@ export function resolveStrike(
   if (wasServe) {
     const dir = side === "left" ? 1 : -1;
     if (assistedServe) {
-      const boost = DIFFICULTIES.normal.serveSpeed;
-      outVx = dir * clamp(Math.abs(outVx), 560 * boost, 720 * boost);
-      outVy = -clamp(Math.abs(outVy) > 120 ? Math.abs(outVy) : 640, 600, 720);
+      const ai = ofSide(state.ai, side);
+      const style = ai.serveStyle;
+      const spread = ai.serveLift; // -1..1 per-serve variation
+      if (style === 4) {
+        // 2-touch toss serve: gentle mid-height toss in front of the server.
+        outVx = dir * clamp(195 + spread * 30, 165, 230);
+        outVy = -clamp(645 + ai.serveCurve * 30, 610, 685);
+      } else {
+        // Shape each serve archetype into its natural launch envelope while
+        // preserving organic variation between serves of the same style.
+        if (style === 1) {
+          // High sky serve.
+          outVx = dir * clamp(485 + spread * 48, 435, 545);
+          outVy = -clamp(1040 + ai.serveCurve * 95, 930, 1150);
+        } else if (style === 2) {
+          // Deep drive serve.
+          outVx = dir * clamp(810 + spread * 65, 740, 890);
+          outVy = -clamp(585 + ai.serveCurve * 40, 545, 640);
+        } else if (style === 3) {
+          // Short float / drop serve.
+          outVx = dir * clamp(560 + spread * 35, 520, 605);
+          outVy = -clamp(785 + ai.serveCurve * 55, 725, 855);
+        } else {
+          // Standard mid-court arc serve.
+          const boost = DIFFICULTIES.normal.serveSpeed;
+          outVx =
+            dir * clamp((635 + spread * 55) * boost, 575 * boost, 725 * boost);
+          outVy = -clamp(675 + ai.serveCurve * 50, 620, 745);
+        }
+
+        // Final safety net: if spin or angle would clip the net, give a lift.
+        const trial = predictBall(
+          { ...ball, vx: outVx, vy: outVy, spin: 0 },
+          2.8,
+        );
+        let clears = false;
+        for (const p of trial) {
+          const past =
+            side === "left" ? p.x > NET_X + BALL_R : p.x < NET_X - BALL_R;
+          if (past) {
+            clears = true;
+            break;
+          }
+          if (p.y + BALL_R >= FLOOR_Y) break;
+        }
+        if (!clears) {
+          outVx = dir * Math.max(Math.abs(outVx), 620);
+          outVy = -Math.max(Math.abs(outVy), 700);
+        }
+      }
     } else if (!powered) {
       if (Math.abs(outVx) < 380) outVx = dir * 500;
       if (outVy > -450) outVy = -560;
@@ -1338,4 +950,143 @@ function tickTimers(state: SimState): void {
     const dist = Math.hypot(ball.x - striker.x, ball.y - striker.y);
     if (dist >= BALL_R + STRIKER_R) ball.ghostSide = null;
   }
+}
+
+/**
+ * Create a waiting-room warmup state where `side` has its half of the court
+ * to juggle and practice while waiting for an opponent.
+ */
+export function createPracticeState(side: Side): SimState {
+  const state = createSimState({ winScore: 0 });
+  startMatch(state, side);
+  state.startTicks = 0;
+  state.phase = "rally";
+  const midX = side === "left" ? NET_X * 0.5 : NET_X * 1.5;
+  state.ball.x = midX;
+  state.ball.y = 260;
+  state.ball.vx = 0;
+  state.ball.vy = 0;
+  parkStriker(state, side, midX, 490);
+  // Hide the empty opponent seat off the court so only the player is visible.
+  const opp = opposite(side);
+  parkStriker(state, opp, opp === "left" ? -200 : WORLD_W + 200, 490);
+  return state;
+}
+
+/**
+ * Advance a waiting-room half-court practice tick for `side`:
+ * - Center line (`NET_X`) acts as a full-height bounce wall keeping the ball
+ *   on `side`'s half.
+ * - Floor bounces keep the ball playfully in motion and never score.
+ * - No possession clock or match-over transitions.
+ */
+export function stepPracticePhysics(
+  state: SimState,
+  side: Side,
+  rawX: number,
+  rawY: number,
+  power: boolean,
+  emit?: EmitEvent,
+): void {
+  const dt = FIXED_DT;
+  state.tick += 1;
+
+  if (state.hitstop > 0) {
+    state.hitstop = Math.max(0, state.hitstop - dt);
+    updatePointerStriker(state, side, rawX, rawY, power, true, emit);
+    decayVisuals(state, dt);
+    return;
+  }
+
+  const striker = ofSide(state.strikers, side);
+  const sx0 = striker.x;
+  const sy0 = striker.y;
+
+  updatePointerStriker(state, side, rawX, rawY, power, false, emit);
+
+  const sx1 = striker.x;
+  const sy1 = striker.y;
+  const subDt = dt / SUBSTEPS;
+  const { ball, net } = state;
+  const centerWall =
+    side === "left" ? NET_X - NET_HALF_W - BALL_R : NET_X + NET_HALF_W + BALL_R;
+
+  for (let s = 0; s < SUBSTEPS; s++) {
+    const f0 = s / SUBSTEPS;
+    const f1 = (s + 1) / SUBSTEPS;
+    const bx0 = ball.x;
+    const by0 = ball.y;
+
+    stepBall(state, subDt);
+
+    const hit = checkSweptStrike(
+      striker,
+      sx0 + (sx1 - sx0) * f0,
+      sy0 + (sy1 - sy0) * f0,
+      sx0 + (sx1 - sx0) * f1,
+      sy0 + (sy1 - sy0) * f1,
+      bx0,
+      by0,
+      ball.x,
+      ball.y,
+    );
+    if (hit && !isGhosted(state, side, hit)) {
+      resolveStrike(state, side, hit, false, emit);
+    }
+
+    // Full-height invisible barrier at the center line keeps the ball on our half.
+    if (side === "left" && ball.x > centerWall) {
+      ball.x = centerWall;
+      if (ball.vx > 0) {
+        clearGhost(ball);
+        const impact = clamp(Math.abs(ball.vx) / 700, 0.18, 1);
+        ball.vx = -Math.abs(ball.vx) * 0.74;
+        ball.squash = 0.09 + impact * 0.14;
+        ball.squashAngle = Math.PI;
+        net.vel += 140 + impact * 220;
+        net.hitY = clamp(ball.y, NET_TOP_Y + 12, FLOOR_Y - 24);
+        net.flash = 0.75;
+        emit?.({ kind: "net", intensity: impact, y: ball.y });
+      }
+    } else if (side === "right" && ball.x < centerWall) {
+      ball.x = centerWall;
+      if (ball.vx < 0) {
+        clearGhost(ball);
+        const impact = clamp(Math.abs(ball.vx) / 700, 0.18, 1);
+        ball.vx = Math.abs(ball.vx) * 0.74;
+        ball.squash = 0.09 + impact * 0.14;
+        ball.squashAngle = 0;
+        net.vel -= 140 + impact * 220;
+        net.hitY = clamp(ball.y, NET_TOP_Y + 12, FLOOR_Y - 24);
+        net.flash = 0.75;
+        emit?.({ kind: "net", intensity: impact, y: ball.y });
+      }
+    }
+
+    collideWalls(state, emit);
+
+    // Playful floor bounce (never scores).
+    if (ball.y + BALL_R >= FLOOR_Y) {
+      ball.y = FLOOR_Y - BALL_R;
+      clearGhost(ball);
+      const impactSpd = Math.abs(ball.vy);
+      if (impactSpd > 75) {
+        const str = clamp(impactSpd / 750, 0.15, 1);
+        ball.vy = -impactSpd * 0.62;
+        ball.vx *= 0.88;
+        ball.spin *= 0.7;
+        ball.squash = 0.12 + str * 0.15;
+        ball.squashAngle = Math.PI * 0.5;
+        state.touches = 0;
+        emit?.({ kind: "floor", intensity: str, x: ball.x });
+      } else {
+        ball.vy = 0;
+        ball.vx *= 0.94;
+        state.touches = 0;
+      }
+    }
+  }
+
+  tickTimers(state);
+  decayVisuals(state, dt);
 }

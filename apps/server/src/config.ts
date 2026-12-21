@@ -1,3 +1,16 @@
+export type OAuthProviderId = "discord" | "google" | "github";
+
+export interface OAuthCredentials {
+  readonly clientId: string;
+  readonly clientSecret: string;
+}
+
+export interface OAuthConfig {
+  readonly discord: OAuthCredentials | null;
+  readonly google: OAuthCredentials | null;
+  readonly github: OAuthCredentials | null;
+}
+
 export interface ServerConfig {
   readonly host: string;
   readonly port: number;
@@ -15,6 +28,14 @@ export interface ServerConfig {
    * address. Only set this if clients cannot reach the server directly.
    */
   readonly clientIpHeader: string;
+  /** Path to SQLite database file; empty string uses an in-memory database. */
+  readonly sqlitePath: string;
+  /** Public site origin used for OAuth callback URLs (e.g. https://cursorvolley.kogical.com). */
+  readonly publicBaseUrl: string;
+  /** Whether to set the `Secure` attribute on auth cookies. */
+  readonly cookieSecure: boolean;
+  /** Configured OAuth providers (only providers with both ID and secret are enabled). */
+  readonly oauth: OAuthConfig;
 }
 
 function parsePositiveInt(
@@ -39,12 +60,35 @@ function parseOrigins(raw: string | undefined): string[] {
     .filter((o) => o.length > 0 && o !== "*");
 }
 
+function parseOAuthCreds(
+  clientId: string | undefined,
+  clientSecret: string | undefined,
+): OAuthCredentials | null {
+  const id = clientId?.trim();
+  const secret = clientSecret?.trim();
+  if (!id || !secret) return null;
+  return { clientId: id, clientSecret: secret };
+}
+
 export function loadConfig(
   env: Readonly<Record<string, string | undefined>>,
 ): ServerConfig {
+  const port = parsePositiveInt(env["PORT"], 3001, "PORT", 65535);
+  const publicBaseUrl = (
+    env["PUBLIC_BASE_URL"] ??
+    env["PUBLIC_SERVER_URL"] ??
+    `http://127.0.0.1:${port}`
+  )
+    .trim()
+    .replace(/\/+$/, "");
+  const cookieSecure =
+    env["COOKIE_SECURE"] === "1" ||
+    env["COOKIE_SECURE"] === "true" ||
+    publicBaseUrl.startsWith("https://");
+
   return {
     host: env["HOST"]?.trim() || "0.0.0.0",
-    port: parsePositiveInt(env["PORT"], 3001, "PORT", 65535),
+    port,
     allowedOrigins: parseOrigins(env["ALLOWED_ORIGINS"]),
     maxRooms: parsePositiveInt(env["MAX_ROOMS"], 250, "MAX_ROOMS", 10000),
     roomCreatesPerMinute: parsePositiveInt(
@@ -54,5 +98,22 @@ export function loadConfig(
       10000,
     ),
     clientIpHeader: env["CLIENT_IP_HEADER"]?.trim().toLowerCase() ?? "",
+    sqlitePath: env["SQLITE_PATH"]?.trim() ?? "",
+    publicBaseUrl,
+    cookieSecure,
+    oauth: {
+      discord: parseOAuthCreds(
+        env["DISCORD_CLIENT_ID"],
+        env["DISCORD_CLIENT_SECRET"],
+      ),
+      google: parseOAuthCreds(
+        env["GOOGLE_CLIENT_ID"],
+        env["GOOGLE_CLIENT_SECRET"],
+      ),
+      github: parseOAuthCreds(
+        env["GITHUB_CLIENT_ID"],
+        env["GITHUB_CLIENT_SECRET"],
+      ),
+    },
   };
 }

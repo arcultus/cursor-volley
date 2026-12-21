@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { TICK_RATE } from "@cursor-volley/game";
-import { Countdown, GO_LIFE } from "./countdown.ts";
+import { Countdown, GO_LIFE } from "../src/game/countdown.ts";
 
 describe("countdown", () => {
   test("beats 3, 2, 1, lights a lamp each time, then GO", () => {

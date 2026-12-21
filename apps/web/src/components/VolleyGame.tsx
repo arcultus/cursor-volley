@@ -1,5 +1,10 @@
 import { WIN_SCORE } from "@cursor-volley/game";
-import type { DifficultyKey, Side } from "@cursor-volley/game";
+import type {
+  DifficultyKey,
+  MatchHistoryEntry,
+  PlayerStats,
+  Side,
+} from "@cursor-volley/game";
 import {
   createEffect,
   createMemo,
@@ -8,8 +13,19 @@ import {
   onSettled,
   Show,
 } from "solid-js";
+import {
+  deleteAccount,
+  fetchMe,
+  logoutAccount,
+  updateDisplayName,
+} from "../game/account.ts";
+import type { AccountUser, OAuthProviderId } from "../game/account.ts";
 import { mountGame } from "../game/client.ts";
 import type { GameController, HudSnapshot } from "../game/client.ts";
+import { clearSoloStats, loadSoloStats } from "../game/soloStats.ts";
+import { fetchLobbyStats } from "../game/transport.ts";
+import type { LobbyStats } from "../game/transport.ts";
+import ProfileDialog from "./ProfileDialog.tsx";
 
 const LEVELS: readonly { key: DifficultyKey; label: string }[] = [
   { key: "easy", label: "Easy" },
@@ -29,6 +45,7 @@ function initialHud(difficulty: DifficultyKey): HudSnapshot {
     screen: "title",
     online: false,
     connecting: false,
+    isPublicRoom: false,
     difficulty,
     muted: false,
     scores: { left: 0, right: 0 },
@@ -55,6 +72,8 @@ export default function VolleyGame(props: VolleyGameProps) {
   let inviteAccepted = false;
   let controller: GameController | null = null;
   let copiedTimer: number | null = null;
+  let lobbyTimer: number | null = null;
+  let activeServerUrl = props.serverUrl;
 
   const [hud, setHud] = createSignal<HudSnapshot>(
     initialHud(props.initialDifficulty),
@@ -65,34 +84,90 @@ export default function VolleyGame(props: VolleyGameProps) {
   const [copied, setCopied] = createSignal(false);
   /** Room code from an invite link, while its join sheet is up. */
   const [invite, setInvite] = createSignal<string | null>(null);
+  const [profileOpen, setProfileOpen] = createSignal(false);
+  const [authNotice, setAuthNotice] = createSignal<string | null>(null);
+
+  // Optional account & separate solo stats state.
+  const [user, setUser] = createSignal<AccountUser | null>(null);
+  const [providers, setProviders] = createSignal<readonly OAuthProviderId[]>(
+    [],
+  );
+  const [onlineStats, setOnlineStats] = createSignal<PlayerStats | null>(null);
+  const [onlineHistory, setOnlineHistory] = createSignal<
+    readonly MatchHistoryEntry[]
+  >([]);
+  const [soloStore, setSoloStore] = createSignal(loadSoloStats());
+  const [lobby, setLobby] = createSignal<LobbyStats | null>(null);
+
+  const refreshAccount = async () => {
+    const me = await fetchMe(activeServerUrl);
+    setUser(me.user);
+    setProviders(me.providers);
+    setOnlineStats(me.stats);
+    setOnlineHistory(me.history);
+    if (me.user) setNameDraft(me.user.displayName);
+  };
+
+  const refreshSolo = () => {
+    setSoloStore(loadSoloStats());
+  };
 
   onSettled(() => {
     const canvas = canvasEl;
     if (!canvas) return;
     const params = new URLSearchParams(window.location.search);
-    const invite = params.get("room")?.trim().toUpperCase();
-    // (Opened as a one-field sheet below: just your name and Go.)
-    const inviteCode = invite?.replace(/[^A-Z0-9]/g, "").slice(0, 12);
+    const inviteParam = params.get("room")?.trim().toUpperCase();
+    const inviteCode = inviteParam?.replace(/[^A-Z0-9]/g, "").slice(0, 12);
     if (inviteCode) setInvite(inviteCode);
+
+    const authErr = params.get("authError");
+    if (authErr) {
+      setAuthNotice(
+        authErr === "banned"
+          ? "This account is suspended."
+          : "Sign-in did not finish. You can keep playing as a guest or try again.",
+      );
+      const url = new URL(window.location.href);
+      url.searchParams.delete("authError");
+      window.history.replaceState(null, "", url);
+    }
+
     try {
       setNameDraft(window.localStorage.getItem(NAME_KEY) ?? "");
     } catch {
       // Storage disabled: start blank.
     }
-    // A server override is handy for tunnels during development only; in
-    // production an invite link must not be able to point you elsewhere.
+    refreshSolo();
+
     const override = import.meta.env.DEV
       ? params.get("server")?.trim()
       : undefined;
+    activeServerUrl = override || props.serverUrl;
 
     controller = mountGame(canvas, {
       initialDifficulty: props.initialDifficulty,
-      serverUrl: override || props.serverUrl,
+      serverUrl: activeServerUrl,
       onHudChange: setHud,
+      onStatsUpdated: () => {
+        refreshSolo();
+        void refreshAccount();
+      },
     });
+
+    void refreshAccount();
+    const pollLobby = () => {
+      if (hud().screen === "title") {
+        void fetchLobbyStats(activeServerUrl).then((s) => {
+          if (s) setLobby(s);
+        });
+      }
+    };
+    pollLobby();
+    lobbyTimer = window.setInterval(pollLobby, 8000);
 
     return () => {
       if (copiedTimer !== null) window.clearTimeout(copiedTimer);
+      if (lobbyTimer !== null) window.clearInterval(lobbyTimer);
       controller?.destroy();
       controller = null;
     };
@@ -146,9 +221,6 @@ export default function VolleyGame(props: VolleyGameProps) {
     );
   };
 
-  const waitingRoom = () =>
-    hud().online && (hud().connecting || hud().roomPhase === "waiting");
-
   const rematchNote = () => {
     const h = hud();
     if (!h.online) return "";
@@ -160,6 +232,8 @@ export default function VolleyGame(props: VolleyGameProps) {
   };
 
   const rememberName = (): string => {
+    const signedIn = user()?.displayName;
+    if (signedIn) return signedIn;
     const name = nameDraft().trim();
     try {
       window.localStorage.setItem(NAME_KEY, name);
@@ -167,6 +241,10 @@ export default function VolleyGame(props: VolleyGameProps) {
       // Not fatal.
     }
     return name || "Player";
+  };
+
+  const onQuickMatch = () => {
+    void controller?.quickMatch(rememberName());
   };
 
   const onCreateRoom = () => {
@@ -189,7 +267,6 @@ export default function VolleyGame(props: VolleyGameProps) {
     if (!code) return;
     inviteAccepted = true;
     setInvite(null);
-    // Drop ?room= so a reload or leaving the room does not ask again.
     const url = new URL(window.location.href);
     url.searchParams.delete("room");
     window.history.replaceState(null, "", url);
@@ -200,7 +277,6 @@ export default function VolleyGame(props: VolleyGameProps) {
     const code = invite();
     setInvite(null);
     if (inviteAccepted || !code) return;
-    // Dismissed: leave the code ready in the friend form instead.
     setCodeDraft(code);
     setFriendOpen(true);
   };
@@ -221,6 +297,24 @@ export default function VolleyGame(props: VolleyGameProps) {
     }
   };
 
+  const openProfile = () => {
+    refreshSolo();
+    void refreshAccount();
+    setProfileOpen(true);
+  };
+
+  const quickMatchNote = () => {
+    const l = lobby();
+    if (!l) return "";
+    if (l.waitingPublicRooms > 0) {
+      return `${l.waitingPublicRooms} waiting`;
+    }
+    if (l.onlinePlayers > 0) {
+      return `${l.onlinePlayers} online`;
+    }
+    return "";
+  };
+
   return (
     <div class={["app", `screen-${hud().screen}`, { online: hud().online }]}>
       <canvas ref={(el) => (canvasEl = el)} class="court" aria-hidden="true" />
@@ -230,13 +324,15 @@ export default function VolleyGame(props: VolleyGameProps) {
 
       <Show when={hud().screen === "title"}>
         <main class="title">
-          <h1 class={{ wordmark: true, compact: waitingRoom() }}>
-            <span>Cursor</span>
-            <span class="wordmark-accent">volley</span>
-          </h1>
+          <div class="title-top">
+            <h1 class={{ wordmark: true, compact: hud().connecting }}>
+              <span>Cursor</span>
+              <span class="wordmark-accent">volley</span>
+            </h1>
+          </div>
 
           <Show
-            when={waitingRoom()}
+            when={hud().connecting}
             fallback={
               <>
                 <p class="lede">
@@ -280,6 +376,20 @@ export default function VolleyGame(props: VolleyGameProps) {
                         )}
                       </For>
                     </fieldset>
+                  </div>
+
+                  <div class="menu-row">
+                    <button
+                      type="button"
+                      class="menu-item"
+                      data-testid="quick-match"
+                      onClick={onQuickMatch}
+                    >
+                      Quick match
+                    </button>
+                    <Show when={quickMatchNote()}>
+                      {(note) => <span class="lobby-note">{note()}</span>}
+                    </Show>
                   </div>
 
                   <div class="menu-row">
@@ -361,56 +471,30 @@ export default function VolleyGame(props: VolleyGameProps) {
             }
           >
             <section class="lobby" aria-labelledby="lobby-heading">
-              <Show
-                when={hud().roomCode && !hud().connecting}
-                fallback={
-                  <p id="lobby-heading" class="lede waiting">
-                    Finding the room
-                  </p>
-                }
-              >
-                <h2 id="lobby-heading" class="lobby-label">
-                  Room
-                </h2>
-                <p class="room-code" data-testid="room-code">
-                  {hud().roomCode}
-                </p>
-                <p class="lede">
-                  Send a friend the link. The match starts the moment they open
-                  it.
-                </p>
-                <div class="friend-actions">
-                  <button
-                    type="button"
-                    class="action"
-                    onClick={() => void copyInvite()}
-                  >
-                    Copy invite link
-                  </button>
-                  <span class="copied" role="status">
-                    {copied() ? "Copied" : ""}
-                  </span>
-                </div>
-                <p class="waiting">Waiting for an opponent</p>
-              </Show>
+              <p id="lobby-heading" class="lede waiting">
+                {hud().isPublicRoom ? "Finding a match" : "Opening the room"}
+              </p>
               <button
                 type="button"
                 class="action quiet"
                 onClick={() => controller?.leaveRoom()}
               >
-                Leave
+                Cancel
               </button>
             </section>
           </Show>
 
-          <Show when={hud().error}>
+          <Show when={hud().error ?? authNotice()}>
             {(message) => (
               <p class="error" role="alert">
                 {message()}{" "}
                 <button
                   type="button"
                   class="action quiet"
-                  onClick={() => controller?.clearError()}
+                  onClick={() => {
+                    controller?.clearError();
+                    setAuthNotice(null);
+                  }}
                 >
                   Dismiss
                 </button>
@@ -418,13 +502,85 @@ export default function VolleyGame(props: VolleyGameProps) {
             )}
           </Show>
 
-          <p class="footnote">
-            Press M to mute and Esc to pause. Your hand can never cross the net.
-          </p>
+          <footer class="footnote">
+            <span>
+              Press M to mute and Esc to pause. Your hand can never cross the
+              net.
+            </span>
+            <span class="footnote-links">
+              <button
+                type="button"
+                class="footnote-button"
+                data-testid="open-profile"
+                onClick={openProfile}
+              >
+                {user()?.displayName ?? "Stats & sign in"}
+              </button>
+              <a href="/privacy">Privacy</a>
+              <a href="/terms">Terms</a>
+            </span>
+          </footer>
         </main>
       </Show>
 
-      <Show when={hud().screen !== "title"}>
+      <Show when={hud().screen === "waiting"}>
+        <header class="hud hud-waiting">
+          <div class="waiting-status">
+            <span class="waiting">
+              {hud().isPublicRoom
+                ? "Quick match · waiting for opponent"
+                : "Waiting for an opponent"}
+            </span>
+            <Show when={!hud().isPublicRoom && hud().roomCode}>
+              <span class="hud-code-wrap">
+                <span class="hud-code" data-testid="room-code">
+                  {hud().roomCode}
+                </span>
+                <button
+                  type="button"
+                  class="hud-button"
+                  onClick={() => void copyInvite()}
+                >
+                  Copy invite link
+                </button>
+                <span class="copied" role="status">
+                  {copied() ? "Copied" : ""}
+                </span>
+              </span>
+            </Show>
+          </div>
+          <div class="hud-actions">
+            <Show when={hud().pingMs !== null}>
+              <span class="ping" title="Round trip to the server">
+                {hud().pingMs} ms
+              </span>
+            </Show>
+            <button
+              type="button"
+              class="hud-button"
+              aria-pressed={hud().muted ? "true" : "false"}
+              onClick={() => controller?.toggleMute()}
+            >
+              {hud().muted ? "Sound off" : "Sound on"}
+            </button>
+            <button
+              type="button"
+              class="hud-button"
+              onClick={() => controller?.leaveRoom()}
+            >
+              Leave
+            </button>
+          </div>
+        </header>
+      </Show>
+
+      <Show
+        when={
+          hud().screen === "playing" ||
+          hud().screen === "paused" ||
+          hud().screen === "over"
+        }
+      >
         <header class="hud">
           <p class="matchup">
             <span class="ink-left">{nameOf("left")}</span>
@@ -479,6 +635,42 @@ export default function VolleyGame(props: VolleyGameProps) {
           Your serve. Swing up through the ball, or click to smash it.
         </p>
       </Show>
+
+      <ProfileDialog
+        open={profileOpen()}
+        serverUrl={activeServerUrl}
+        user={user()}
+        providers={providers()}
+        onlineStats={onlineStats()}
+        onlineHistory={onlineHistory()}
+        soloStats={soloStore().stats}
+        soloHistory={soloStore().history}
+        onClose={() => setProfileOpen(false)}
+        onRename={async (nextName) => {
+          const updated = await updateDisplayName(activeServerUrl, nextName);
+          if (updated) {
+            setUser(updated);
+            setNameDraft(updated.displayName);
+          }
+        }}
+        onLogout={async () => {
+          await logoutAccount(activeServerUrl);
+          setUser(null);
+          setOnlineStats(null);
+          setOnlineHistory([]);
+        }}
+        onDeleteAccount={async () => {
+          const ok = await deleteAccount(activeServerUrl);
+          if (ok) {
+            setUser(null);
+            setOnlineStats(null);
+            setOnlineHistory([]);
+          }
+        }}
+        onClearSoloStats={() => {
+          setSoloStore(clearSoloStats());
+        }}
+      />
 
       <dialog
         ref={(el) => (inviteDialog = el)}

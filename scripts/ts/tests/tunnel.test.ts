@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { allowedOrigins, cloudflaredAsset, findTunnelUrl } from "./tunnel.ts";
+import {
+  allowedOrigins,
+  cloudflaredAsset,
+  findTunnelUrl,
+} from "../src/tunnel/tunnel.ts";
 
 describe("tunnel", () => {
   test("finds the quick tunnel URL in cloudflared's banner", () => {

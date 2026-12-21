@@ -1,0 +1,71 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro";
+
+const privacyEmail =
+  process.env["PUBLIC_PRIVACY_EMAIL"]?.trim() ||
+  "cursor-volley-support@googlegroups.com";
+---
+
+<BaseLayout
+  title="Privacy · Cursor volley"
+  description="What Cursor volley stores when you sign in, and how to delete it."
+>
+  <main class="legal-page">
+    <a class="action quiet" href="/">← Back to the court</a>
+    <h1 class="legal-title">Privacy</h1>
+    <p class="lede">
+      Plain and concrete—here is everything Cursor volley stores about you.
+    </p>
+
+    <section class="legal-section">
+      <h2>If you play as a guest</h2>
+      <p>
+        We don't create an account or set cookies. Online matches live only in
+        server memory while you play. Solo vs bot stats are stored only in your
+        own browser's local storage.
+      </p>
+    </section>
+
+    <section class="legal-section">
+      <h2>If you choose to sign in</h2>
+      <p>
+        Signing in via Discord, Google, or GitHub is completely optional. When
+        you sign in, we store only:
+      </p>
+      <ul>
+        <li>Your OAuth provider name and provider user ID</li>
+        <li>The display name you pick</li>
+        <li>Your online match history and gameplay stats</li>
+        <li>A hashed random session token so you stay signed in</li>
+      </ul>
+      <p>
+        We do not store your email address or password, we run no ads, and we
+        use no third-party analytics or tracking. Your IP address is only kept
+        transiently in memory for rate limiting (or stored if banned for abuse).
+      </p>
+    </section>
+
+    <section class="legal-section">
+      <h2>Cookies</h2>
+      <p>
+        One strictly-necessary HTTP-only session cookie when signed in (plus a
+        short-lived cookie during the OAuth redirect). None for guests.
+      </p>
+    </section>
+
+    <section class="legal-section">
+      <h2>Deleting your data</h2>
+      <p>
+        Open your profile in-game and click <strong>Delete account &amp; data</strong>
+        to immediately wipe your account, sessions, stats, and match history
+        from the database. You can also email{" "}
+        <a href={`mailto:${privacyEmail}`}>{privacyEmail}</a> for any privacy or
+        deletion request.
+      </p>
+    </section>
+
+    <p class="legal-footer">
+      <a href="/terms">Terms of service</a>
+    </p>
+  </main>
+</BaseLayout>

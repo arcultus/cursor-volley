@@ -66,6 +66,13 @@ export interface RoomInfo {
   readonly code: string;
   readonly phase: RoomPhase;
   readonly playerCount: number;
+  readonly isPublic?: boolean;
+}
+
+export interface LobbyStats {
+  readonly onlinePlayers: number;
+  readonly waitingPublicRooms: number;
+  readonly activeRooms: number;
 }
 
 function parseRoomInfo(data: unknown): RoomInfo | null {
@@ -86,6 +93,9 @@ function parseRoomInfo(data: unknown): RoomInfo | null {
     count > 2
   )
     return null;
+  if ("public" in data && data.public === true) {
+    return { code, phase, playerCount: count, isPublic: true };
+  }
   return { code, phase, playerCount: count };
 }
 
@@ -119,6 +129,58 @@ export async function createRoom(
       502,
     );
   return info;
+}
+
+/** POST /api/matchmake: join an open public room or open one to wait in. */
+export async function matchmakeRoom(
+  serverUrl: string,
+  fetcher: typeof fetch = fetch,
+): Promise<RoomInfo> {
+  const { httpBase } = normalizeServerUrl(serverUrl);
+  const res = await fetcher(`${httpBase}/api/matchmake`, { method: "POST" });
+  if (res.status === 429)
+    throw new RoomRequestError(
+      "Too many matchmaking requests. Try again in a moment.",
+      429,
+    );
+  if (!res.ok)
+    throw new RoomRequestError(
+      "Could not start Quick Match right now.",
+      res.status,
+    );
+  const info = parseRoomInfo(await res.json());
+  if (!info)
+    throw new RoomRequestError(
+      "The server sent a room we could not read.",
+      502,
+    );
+  return info;
+}
+
+/** GET /api/lobby: subtle live counts for the title screen. */
+export async function fetchLobbyStats(
+  serverUrl: string,
+  fetcher: typeof fetch = fetch,
+): Promise<LobbyStats | null> {
+  try {
+    const { httpBase } = normalizeServerUrl(serverUrl);
+    const res = await fetcher(`${httpBase}/api/lobby`);
+    if (!res.ok) return null;
+    const data: unknown = await res.json();
+    if (typeof data !== "object" || data === null) return null;
+    const rec = data as Record<string, unknown>;
+    const onlinePlayers =
+      typeof rec["onlinePlayers"] === "number" ? rec["onlinePlayers"] : 0;
+    const waitingPublicRooms =
+      typeof rec["waitingPublicRooms"] === "number"
+        ? rec["waitingPublicRooms"]
+        : 0;
+    const activeRooms =
+      typeof rec["activeRooms"] === "number" ? rec["activeRooms"] : 0;
+    return { onlinePlayers, waitingPublicRooms, activeRooms };
+  } catch {
+    return null;
+  }
 }
 
 /** GET /api/rooms/:code, so a bad code fails with a real reason. */

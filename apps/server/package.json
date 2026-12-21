@@ -9,6 +9,7 @@
     "compile": "bun compile --outfile=../../dist/server src/index.ts"
   },
   "dependencies": {
-    "@cursor-volley/game": "workspace:*"
+    "@cursor-volley/game": "workspace:*",
+    "oauth4webapi": "3.8.9"
   }
 }

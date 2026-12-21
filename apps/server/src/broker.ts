@@ -10,6 +10,7 @@ export interface SocketData {
   readonly roomCode: string;
   readonly peerId: string;
   readonly name: string;
+  readonly userId: string | null;
 }
 
 /**

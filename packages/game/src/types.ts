@@ -79,14 +79,27 @@ export interface AIState {
   targetX: number;
   targetY: number;
   thinkTimer: number;
+  reactTimer: number;
   noiseX: number;
   noiseY: number;
   servePhase: 0 | 1 | 2;
   serveTimer: number;
+  serveDelay: number;
+  serveLift: number;
+  /** Serve archetype: 0 standard, 1 high sky, 2 deep drive, 3 short float, 4 toss-and-hit. */
+  serveStyle: 0 | 1 | 2 | 3 | 4;
+  serveCurve: number;
   wantSpike: boolean;
+  wantSet: boolean;
+  aimX: number;
+  planHitTick: number;
   swingCommit: number;
+  followThrough: number;
   swingVecX: number;
   swingVecY: number;
+  idleOffsetX: number;
+  idleOffsetY: number;
+  interceptTime: number;
 }
 
 /**

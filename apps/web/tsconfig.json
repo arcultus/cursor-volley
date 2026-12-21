@@ -6,5 +6,5 @@
     "jsx": "preserve",
     "jsxImportSource": "@solidjs/web"
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx", "astro.config.ts"]
+  "include": ["src/**/*.ts", "src/**/*.tsx", "tests/**/*.ts", "astro.config.ts"]
 }

@@ -1,5 +1,8 @@
-import { FIXED_DT } from "./constants.ts";
-import { createSimState, ofSide, startMatch, stepPhysics } from "./physics.ts";
+import { FIXED_DT } from "../constants.ts";
+import { ofSide } from "../sim/helpers.ts";
+import { createSimState, startMatch, stepPhysics } from "../sim/physics.ts";
+import { MatchStatsTracker } from "../sim/stats.ts";
+import type { PlayerStats } from "../sim/stats.ts";
 import { encodeSim } from "./protocol.ts";
 import type {
   ClientMessage,
@@ -7,7 +10,7 @@ import type {
   RoomPhase,
   ServerMessage,
 } from "./protocol.ts";
-import type { Side, SimEvent, SimState } from "./types.ts";
+import type { Side, SimEvent, SimState } from "../types.ts";
 
 /**
  * Event broker between a {@link RoomEngine} and the host transport (Bun
@@ -31,6 +34,19 @@ export interface RoomStorage {
   saveSummary(summary: RoomSummary): void;
 }
 
+export interface MatchCompleteInfo {
+  readonly winner: Side;
+  readonly scores: Readonly<Record<Side, number>>;
+  readonly leftPeerId: string | null;
+  readonly rightPeerId: string | null;
+  readonly leftName: string;
+  readonly rightName: string;
+  readonly leftStats: PlayerStats;
+  readonly rightStats: PlayerStats;
+  readonly longestRally: number;
+  readonly durationSeconds: number;
+}
+
 export interface RoomEngineOptions {
   readonly code: string;
   readonly broker: RoomBroker;
@@ -39,6 +55,8 @@ export interface RoomEngineOptions {
   readonly nowMs?: number;
   /** Physics ticks between snapshots (default 1 = every tick). */
   readonly snapshotEveryTicks?: number;
+  /** Called once when an online match finishes with authoritative stats. */
+  readonly onMatchComplete?: (info: MatchCompleteInfo) => void;
 }
 
 /** Inputs a side may have queued; older ones are dropped beyond this. */
@@ -105,8 +123,11 @@ export class RoomEngine {
   readonly code: string;
   private readonly broker: RoomBroker;
   private readonly storage: RoomStorage | undefined;
+  private readonly onMatchComplete:
+    ((info: MatchCompleteInfo) => void) | undefined;
   private readonly snapshotEveryTicks: number;
   private readonly state: SimState = createSimState();
+  private readonly stats = new MatchStatsTracker();
   private readonly seats: Record<Side, SeatSlot | null> = {
     left: null,
     right: null,
@@ -122,6 +143,7 @@ export class RoomEngine {
     this.code = options.code;
     this.broker = options.broker;
     this.storage = options.storage;
+    this.onMatchComplete = options.onMatchComplete;
     this.snapshotEveryTicks = Math.max(1, options.snapshotEveryTicks ?? 1);
     this.lastActivityMs = options.nowMs ?? 0;
   }
@@ -327,13 +349,32 @@ export class RoomEngine {
         },
       },
       (event) => {
+        this.stats.onEvent(event, this.state);
         this.pendingEvents.push(event);
       },
     );
+    this.stats.onTick(this.state);
 
     if (this.state.phase === "over") {
       this.roomPhase = "gameover";
       this.rematchVotes.clear();
+      if (this.state.winner) {
+        this.onMatchComplete?.({
+          winner: this.state.winner,
+          scores: {
+            left: this.state.scores.left,
+            right: this.state.scores.right,
+          },
+          leftPeerId: this.seats.left?.peerId ?? null,
+          rightPeerId: this.seats.right?.peerId ?? null,
+          leftName: this.seats.left?.name ?? "Player",
+          rightName: this.seats.right?.name ?? "Player",
+          leftStats: this.stats.sideStats("left"),
+          rightStats: this.stats.sideStats("right"),
+          longestRally: this.stats.longestRally,
+          durationSeconds: this.stats.durationSeconds,
+        });
+      }
       this.broadcastSnapshot();
       this.broadcastRoom();
       this.persist(this.lastActivityMs);
@@ -368,7 +409,11 @@ export class RoomEngine {
   private beginMatch(nowMs: number): void {
     this.roomPhase = "playing";
     this.rematchVotes.clear();
-    startMatch(this.state, "left", (event) => this.pendingEvents.push(event));
+    this.stats.reset();
+    startMatch(this.state, "left", (event) => {
+      this.stats.onEvent(event, this.state);
+      this.pendingEvents.push(event);
+    });
     for (const seat of ["left", "right"] as const) {
       const slot = this.seatOf(seat);
       if (!slot) continue;

@@ -3,6 +3,7 @@
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import {
+  createEmptyStats,
   decodeSim,
   encodeMessage,
   parseServerMessage,
@@ -10,10 +11,10 @@ import {
   TICK_RATE,
 } from "@cursor-volley/game";
 import type { ServerMessage } from "@cursor-volley/game";
-import type { ServerConfig } from "./config.ts";
-import { loadConfig } from "./config.ts";
-import { startServer } from "./server.ts";
-import type { RunningServer } from "./server.ts";
+import type { ServerConfig } from "../src/config.ts";
+import { loadConfig } from "../src/config.ts";
+import { startServer } from "../src/server.ts";
+import type { RunningServer } from "../src/server.ts";
 
 let active: RunningServer | null = null;
 const sockets: WebSocket[] = [];
@@ -34,6 +35,10 @@ function boot(overrides: Partial<ServerConfig> = {}) {
     maxRooms: 10,
     roomCreatesPerMinute: 50,
     clientIpHeader: "",
+    sqlitePath: "",
+    publicBaseUrl: "http://127.0.0.1:3001",
+    cookieSecure: false,
+    oauth: { discord: null, google: null, github: null },
     ...overrides,
   });
   const port = active.server.port;
@@ -266,5 +271,136 @@ describe("server", () => {
     const ping = encodeMessage({ type: "ping", t: 1 });
     for (let i = 0; i < 1000; i++) client.ws.send(ping);
     expect(await client.closed()).toBe(1008);
+  });
+
+  test("Quick Match pairs two players into the same public room while keeping private rooms hidden", async () => {
+    const { http, ws } = boot();
+    // Private room is NOT matched by Quick Match.
+    const privCode = await createRoom(http);
+    const p1 = connect(`${ws}/ws?room=${privCode}&name=PrivateHost`);
+    await p1.opened;
+    await p1.next((m) => m.type === "welcome");
+
+    const firstRes = await fetch(`${http}/api/matchmake`, { method: "POST" });
+    expect(firstRes.status).toBe(201);
+    const first = (await firstRes.json()) as {
+      code: string;
+      public: boolean;
+      matched: boolean;
+    };
+    expect(first.public).toBe(true);
+    expect(first.matched).toBe(false);
+    expect(first.code).not.toBe(privCode);
+
+    const a = connect(`${ws}/ws?room=${first.code}&name=QuickA`);
+    await a.opened;
+    await a.next((m) => m.type === "welcome");
+
+    const lobbyRes = await fetch(`${http}/api/lobby`);
+    expect(await lobbyRes.json()).toMatchObject({
+      onlinePlayers: 2,
+      waitingPublicRooms: 1,
+    });
+
+    const secondRes = await fetch(`${http}/api/matchmake`, { method: "POST" });
+    expect(secondRes.status).toBe(200);
+    const second = (await secondRes.json()) as {
+      code: string;
+      matched: boolean;
+    };
+    expect(second.code).toBe(first.code);
+    expect(second.matched).toBe(true);
+
+    const b = connect(`${ws}/ws?room=${second.code}&name=QuickB`);
+    await b.opened;
+    const playing = await a.next(
+      (m) => m.type === "room" && m.phase === "playing",
+    );
+    expect(playing.type === "room" && playing.players.length).toBe(2);
+  });
+
+  test("SQLite accounts, sessions, profile rename, stats, and account deletion", async () => {
+    const { http } = boot();
+    // Guest check returns user: null cleanly (not 401).
+    const guestRes = await fetch(`${http}/api/me`);
+    expect(guestRes.status).toBe(200);
+    expect(await guestRes.json()).toMatchObject({ user: null, providers: [] });
+
+    // Simulate a signed-in user in SQLite.
+    const db = active?.db;
+    expect(db).toBeDefined();
+    if (!db) return;
+    const user = db.upsertOAuthUser("discord", "12345", "AcePlayer");
+    const token = db.createSession(user.id);
+    const cookie = `cv_session=${encodeURIComponent(token)}`;
+
+    const meRes = await fetch(`${http}/api/me`, {
+      headers: { cookie },
+    });
+    expect(meRes.status).toBe(200);
+    const me = (await meRes.json()) as {
+      user: { displayName: string; provider: string };
+      stats: { matchesPlayed: number };
+      history: unknown[];
+    };
+    expect(me.user.displayName).toBe("AcePlayer");
+    expect(me.user.provider).toBe("discord");
+    expect(me.stats.matchesPlayed).toBe(0);
+
+    // Rename display name.
+    const renameRes = await fetch(`${http}/api/me`, {
+      method: "PATCH",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ displayName: "SpikeMaster" }),
+    });
+    expect(renameRes.status).toBe(200);
+    expect(await renameRes.json()).toMatchObject({
+      user: { displayName: "SpikeMaster" },
+    });
+
+    // Record a match and verify stats + history return cleanly.
+    db.recordOnlineMatch(
+      user.id,
+      {
+        ...createEmptyStats(),
+        matchesPlayed: 1,
+        wins: 1,
+        aces: 2,
+        powerHits: 4,
+        powerDashes: 5,
+        normalHits: 18,
+      },
+      {
+        playedAt: Date.now(),
+        opponentName: "Rival",
+        myScore: 11,
+        opponentScore: 7,
+        won: true,
+        longestRally: 8,
+        durationSeconds: 65,
+        mode: "online",
+      },
+    );
+    const afterRes = await fetch(`${http}/api/me`, { headers: { cookie } });
+    const after = (await afterRes.json()) as {
+      stats: { wins: number; aces: number; powerHits: number };
+      history: Array<{ opponentName: string; won: boolean }>;
+    };
+    expect(after.stats.wins).toBe(1);
+    expect(after.stats.aces).toBe(2);
+    expect(after.stats.powerHits).toBe(4);
+    expect(after.history[0]).toMatchObject({
+      opponentName: "Rival",
+      won: true,
+    });
+
+    // Delete account wipes user, session, stats, and history.
+    const delRes = await fetch(`${http}/api/me`, {
+      method: "DELETE",
+      headers: { cookie },
+    });
+    expect(delRes.status).toBe(200);
+    const afterDel = await fetch(`${http}/api/me`, { headers: { cookie } });
+    expect(await afterDel.json()).toMatchObject({ user: null });
   });
 });

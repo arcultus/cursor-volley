@@ -1,16 +1,19 @@
 import {
   capturePose,
+  createPracticeState,
   createSimState,
   DEMO_PLAYER_CONFIG,
   DIFFICULTIES,
   emptyPose,
   FIXED_DT,
+  MatchStatsTracker,
   possessionSecondsLeft,
   PredictionClient,
   sanitizePlayerName,
   sanitizeRoomCode,
   startMatch,
   stepPhysics,
+  stepPracticePhysics,
   WIN_SCORE,
 } from "@cursor-volley/game";
 import type {
@@ -36,6 +39,7 @@ import { Effects } from "./effects.ts";
 import { Referee } from "./referee.ts";
 import { fitViewport, Renderer } from "./renderer.ts";
 import type { Viewport } from "./renderer.ts";
+import { recordSoloMatch } from "./soloStats.ts";
 import { createSoundEngine } from "./sound.ts";
 import {
   buildServerEndpoints,
@@ -43,12 +47,13 @@ import {
   createRoom,
   describeClose,
   lookupRoom,
+  matchmakeRoom,
   RoomRequestError,
 } from "./transport.ts";
 import type { GameTransport } from "./transport.ts";
 
 /** What the UI is showing on top of the canvas. */
-export type Screen = "title" | "playing" | "paused" | "over";
+export type Screen = "title" | "waiting" | "playing" | "paused" | "over";
 
 export interface PointInfo {
   readonly scorer: Side;
@@ -61,6 +66,7 @@ export interface HudSnapshot {
   readonly screen: Screen;
   readonly online: boolean;
   readonly connecting: boolean;
+  readonly isPublicRoom: boolean;
   readonly difficulty: DifficultyKey;
   readonly muted: boolean;
   readonly scores: Readonly<Record<Side, number>>;
@@ -86,6 +92,7 @@ export interface GameController {
   quitToTitle(): void;
   toggleMute(): void;
   setDifficulty(difficulty: DifficultyKey): void;
+  quickMatch(playerName: string): Promise<void>;
   createOnlineRoom(playerName: string): Promise<void>;
   joinOnlineRoom(roomCode: string, playerName: string): Promise<void>;
   requestRematch(): void;
@@ -98,6 +105,7 @@ export interface GameControllerOptions {
   readonly initialDifficulty: DifficultyKey;
   readonly serverUrl: string;
   readonly onHudChange: (snapshot: HudSnapshot) => void;
+  readonly onStatsUpdated?: () => void;
 }
 
 type Mode = "title" | "solo" | "online";
@@ -159,11 +167,14 @@ export function mountGame(
 
   let demo = createDemo();
   let solo: SimState | null = null;
+  let practice: SimState | null = null;
+  const soloStats = new MatchStatsTracker();
 
   // Online session (kept outside Solid; the UI only sees HUD snapshots).
   let transport: GameTransport | null = null;
   let prediction: PredictionClient | null = null;
   let connecting = false;
+  let isPublicRoom = false;
   let roomCode: string | null = null;
   let roomPhase: RoomPhase | null = null;
   let seat: Side = "left";
@@ -232,6 +243,8 @@ export function mountGame(
 
   function activeSim(): SimState {
     if (mode === "solo" && solo) return solo;
+    if (mode === "online" && roomPhase === "waiting" && practice)
+      return practice;
     if (mode === "online" && prediction?.current && roomPhase !== "waiting")
       return prediction.current;
     return demo;
@@ -245,6 +258,7 @@ export function mountGame(
       screen,
       online: mode === "online",
       connecting,
+      isPublicRoom,
       difficulty,
       muted: sound.isMuted(),
       scores: { left: sim.scores.left, right: sim.scores.right },
@@ -319,8 +333,56 @@ export function mountGame(
         if (!audible) return;
         winner = event.winner;
         sound.matchOver(event.winner === me);
-        if (mode === "solo") setScreen("over");
-        else emitHud();
+        if (mode === "solo" && solo) {
+          soloStats.onEvent(event, solo);
+          recordSoloMatch(soloStats.sideStats("left"), {
+            playedAt: Date.now(),
+            opponentName: `Bot (${difficulty})`,
+            myScore: solo.scores.left,
+            opponentScore: solo.scores.right,
+            won: event.winner === "left",
+            longestRally: soloStats.longestRally,
+            durationSeconds: soloStats.durationSeconds,
+            mode: "solo",
+            difficulty,
+          });
+          options.onStatsUpdated?.();
+          setScreen("over");
+        } else {
+          options.onStatsUpdated?.();
+          emitHud();
+        }
+        return;
+    }
+  }
+
+  /** Solo: forward events into the local stat tracker and presentation. */
+  function handleSoloEvent(event: SimEvent): void {
+    if (solo && event.kind !== "matchOver") soloStats.onEvent(event, solo);
+    handleEvent(event);
+  }
+
+  /** Warmup sandbox: tactile sound and FX, no referee/score changes. */
+  function handlePracticeEvent(event: SimEvent): void {
+    effects.onEvent(event, seat);
+    switch (event.kind) {
+      case "hit":
+        if (event.power) sound.powerHit(true);
+        else sound.hit(event.intensity, true);
+        return;
+      case "dash":
+        sound.dash(true);
+        return;
+      case "net":
+        sound.net(event.intensity);
+        return;
+      case "wall":
+        sound.wall(event.intensity);
+        return;
+      case "floor":
+        sound.floorBounce(event.intensity);
+        return;
+      default:
         return;
     }
   }
@@ -383,8 +445,9 @@ export function mountGame(
     lastPoint = null;
     error = null;
     resetPresentation();
+    soloStats.reset();
     solo = createSimState({ winScore: WIN_SCORE });
-    startMatch(solo, "left", handleEvent);
+    startMatch(solo, "left", handleSoloEvent);
     capturePose(solo, prevPose);
     setScreen("playing");
   }
@@ -436,12 +499,21 @@ export function mountGame(
     transport = null;
     prev?.close();
     prediction = null;
+    practice = null;
     connecting = false;
+    isPublicRoom = false;
     roomCode = null;
     roomPhase = null;
     players = [];
     rematchVotes = [];
     pingMs = null;
+  }
+
+  function startWarmup(mySeat: Side): void {
+    resetPresentation();
+    practice = createPracticeState(mySeat);
+    capturePose(practice, prevPose);
+    capturePose(practice, curPose);
   }
 
   function failOnline(message: string): void {
@@ -466,13 +538,13 @@ export function mountGame(
         connecting = false;
         error = null;
         prediction = new PredictionClient({ seat: msg.seat });
-        setScreen(
-          msg.phase === "gameover"
-            ? "over"
-            : msg.phase === "playing"
-              ? "playing"
-              : "title",
-        );
+        if (msg.phase === "waiting") {
+          startWarmup(msg.seat);
+          setScreen("waiting");
+        } else {
+          practice = null;
+          setScreen(msg.phase === "gameover" ? "over" : "playing");
+        }
         return;
       case "room": {
         const prevPhase = roomPhase;
@@ -482,16 +554,16 @@ export function mountGame(
         if (msg.phase === "playing" && prevPhase !== "playing") {
           winner = null;
           lastPoint = null;
+          practice = null;
           prediction?.reset();
           resetPresentation();
           screen = "playing";
         } else if (msg.phase === "waiting") {
           winner = null;
-          screen = "title";
-          if (prevPhase !== "waiting") {
+          screen = "waiting";
+          if (prevPhase !== "waiting" || !practice) {
             prediction?.reset();
-            resetPresentation();
-            demo = createDemo();
+            startWarmup(seat);
           }
         } else if (msg.phase === "gameover") {
           screen = "over";
@@ -583,14 +655,42 @@ export function mountGame(
 
   function createOnlineRoom(playerName: string): Promise<void> {
     return beginOnline(async (attempt) => {
+      isPublicRoom = false;
       const room = await createRoom(options.serverUrl);
       if (attempt !== connectAttempt) return;
       await connectToRoom(room.code, playerName, attempt);
     });
   }
 
+  function quickMatch(playerName: string): Promise<void> {
+    return beginOnline(async (attempt) => {
+      isPublicRoom = true;
+      for (let retry = 0; retry < 2; retry++) {
+        const room = await matchmakeRoom(options.serverUrl);
+        if (attempt !== connectAttempt) return;
+        try {
+          await connectToRoom(room.code, playerName, attempt);
+          return;
+        } catch (err) {
+          // If a race filled that public room before our WS opened, retry once.
+          if (
+            retry === 0 &&
+            err instanceof RoomRequestError &&
+            err.status === 409
+          ) {
+            continue;
+          }
+          throw err;
+        }
+      }
+    });
+  }
+
   function joinOnlineRoom(code: string, playerName: string): Promise<void> {
-    return beginOnline((attempt) => connectToRoom(code, playerName, attempt));
+    return beginOnline((attempt) => {
+      isPublicRoom = false;
+      return connectToRoom(code, playerName, attempt);
+    });
   }
 
   function requestRematch(): void {
@@ -685,12 +785,36 @@ export function mountGame(
   // ---------------------------------------------------------------------------
   // Frame loop
 
-  function stepLocal(sim: SimState, input: () => StepInput, dt: number): void {
+  function stepLocal(
+    sim: SimState,
+    input: () => StepInput,
+    dt: number,
+    onEvent: (event: SimEvent) => void = handleEvent,
+    onTick?: (s: SimState) => void,
+  ): void {
     accumulator += dt;
     let steps = 0;
     while (accumulator >= FIXED_DT && steps < MAX_STEPS_PER_FRAME) {
       capturePose(sim, prevPose);
-      stepPhysics(sim, input(), handleEvent);
+      stepPhysics(sim, input(), onEvent);
+      onTick?.(sim);
+      accumulator -= FIXED_DT;
+      steps += 1;
+    }
+    if (steps === MAX_STEPS_PER_FRAME) accumulator = 0;
+    capturePose(sim, curPose);
+    lerpPose(prevPose, curPose, accumulator / FIXED_DT, drawPose);
+  }
+
+  function stepWarmup(sim: SimState, dt: number): void {
+    accumulator += dt;
+    let steps = 0;
+    while (accumulator >= FIXED_DT && steps < MAX_STEPS_PER_FRAME) {
+      capturePose(sim, prevPose);
+      const mine = sim.strikers[seat];
+      const px = pointer.inside ? pointer.x : mine.x;
+      const py = pointer.inside ? pointer.y : mine.y;
+      stepPracticePhysics(sim, seat, px, py, powerDown(), handlePracticeEvent);
       accumulator -= FIXED_DT;
       steps += 1;
     }
@@ -702,6 +826,10 @@ export function mountGame(
   function stepOnline(client: PredictionClient, dt: number): SimState {
     client.reconcile();
     const sim = client.current;
+    if (roomPhase === "waiting" && practice) {
+      stepWarmup(practice, dt);
+      return practice;
+    }
     if (!sim || roomPhase === "waiting") {
       stepLocal(demo, demoInput, dt);
       return demo;
@@ -770,7 +898,13 @@ export function mountGame(
     } else if (mode === "solo" && solo) {
       sim = solo;
       if (screen === "playing")
-        stepLocal(solo, () => soloInput(solo ?? demo), dt);
+        stepLocal(
+          solo,
+          () => soloInput(solo ?? demo),
+          dt,
+          handleSoloEvent,
+          (s) => soloStats.onTick(s),
+        );
       else {
         capturePose(solo, curPose);
         lerpPose(prevPose, curPose, accumulator / FIXED_DT, drawPose);
@@ -814,7 +948,18 @@ export function mountGame(
     tickClock(sim);
 
     const me = localSide();
+    const inWarmup =
+      mode === "online" && roomPhase === "waiting" && practice !== null;
     const showPlay = live() && sim !== demo;
+    const waitingBanner = inWarmup
+      ? {
+          title: "WAITING FOR OPPONENT",
+          subtitle: isPublicRoom
+            ? "QUICK MATCH · PRACTICE ON YOUR HALF"
+            : `ROOM ${roomCode ?? ""} · PRACTICE WHILE THEY JOIN`,
+          side: seat,
+        }
+      : null;
     renderer.render(
       {
         sim,
@@ -823,10 +968,15 @@ export function mountGame(
         referee,
         countdown,
         time: clock,
-        local: showPlay ? me : null,
+        local: showPlay || inWarmup ? me : null,
         showScores: showPlay,
         pointer:
-          showPlay && pointer.inside && screen === "playing" ? pointer : null,
+          (showPlay || inWarmup) &&
+          pointer.inside &&
+          (screen === "playing" || screen === "waiting")
+            ? pointer
+            : null,
+        waitingBanner,
       },
       view,
     );
@@ -851,6 +1001,7 @@ export function mountGame(
       difficulty = next;
       emitHud();
     },
+    quickMatch,
     createOnlineRoom,
     joinOnlineRoom,
     requestRematch,
