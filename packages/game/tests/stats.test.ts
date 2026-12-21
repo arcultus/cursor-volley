@@ -100,4 +100,24 @@ describe("waiting-room practice sandbox", () => {
     expect(netBounced).toBe(true);
     expect(floorBounced).toBe(true);
   });
+
+  test("never lets the ball die or get stuck in a corner", () => {
+    const state = createPracticeState("left");
+    // Drop the ball dead in the bottom-left corner.
+    state.ball.x = 68;
+    state.ball.y = 584;
+    state.ball.vx = 0;
+    state.ball.vy = 0;
+
+    let minY = 999;
+    let maxX = 0;
+    for (let i = 0; i < 60; i++) {
+      stepPracticePhysics(state, "left", 320, 490, false);
+      minY = Math.min(minY, state.ball.y);
+      maxX = Math.max(maxX, state.ball.x);
+    }
+    // Bounced cleanly back up into playable air and away from the corner.
+    expect(minY).toBeLessThan(520);
+    expect(maxX).toBeGreaterThan(140);
+  });
 });

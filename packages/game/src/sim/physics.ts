@@ -1032,6 +1032,11 @@ export function stepPracticePhysics(
     );
     if (hit && !isGhosted(state, side, hit)) {
       resolveStrike(state, side, hit, false, emit);
+      // In warmup mode, tapping a low ball near the floor/corner always scoops
+      // it back into the air instead of pinning it against the corner.
+      if (ball.y > FLOOR_Y - 80 && ball.vy > -380) {
+        ball.vy = -460;
+      }
     }
 
     // Full-height invisible barrier at the center line keeps the ball on our half.
@@ -1065,24 +1070,28 @@ export function stepPracticePhysics(
 
     collideWalls(state, emit);
 
-    // Playful floor bounce (never scores).
+    // Lively floor bounce (never scores, never dies flat or wedges in a corner).
     if (ball.y + BALL_R >= FLOOR_Y) {
       ball.y = FLOOR_Y - BALL_R;
       clearGhost(ball);
       const impactSpd = Math.abs(ball.vy);
+      const str = clamp(impactSpd / 750, 0.15, 1);
+      ball.vy = -Math.max(impactSpd * 0.72, 440);
+      ball.vx *= 0.88;
+      // Nudge away from corners so the ball can never get trapped on the floor.
+      const minWall = side === "left" ? WALL_LEFT + BALL_R : centerWall;
+      const maxWall = side === "left" ? centerWall : WALL_RIGHT - BALL_R;
+      if (ball.x < minWall + 75) {
+        ball.vx = Math.max(ball.vx, 175);
+      } else if (ball.x > maxWall - 75) {
+        ball.vx = Math.min(ball.vx, -175);
+      }
+      ball.spin *= 0.7;
+      ball.squash = 0.12 + str * 0.15;
+      ball.squashAngle = Math.PI * 0.5;
+      state.touches = 0;
       if (impactSpd > 75) {
-        const str = clamp(impactSpd / 750, 0.15, 1);
-        ball.vy = -impactSpd * 0.62;
-        ball.vx *= 0.88;
-        ball.spin *= 0.7;
-        ball.squash = 0.12 + str * 0.15;
-        ball.squashAngle = Math.PI * 0.5;
-        state.touches = 0;
         emit?.({ kind: "floor", intensity: str, x: ball.x });
-      } else {
-        ball.vy = 0;
-        ball.vx *= 0.94;
-        state.touches = 0;
       }
     }
   }
